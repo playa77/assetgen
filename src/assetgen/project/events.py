@@ -60,6 +60,11 @@ class EventLog:
         )
         self.writable = writable
 
+    def disable(self) -> None:
+        """Permanently disable writes for this event log handle."""
+
+        self.writable = False
+
     def _parse_line(self, raw: bytes, line_number: int) -> Event:
         try:
             text = raw.decode("utf-8")

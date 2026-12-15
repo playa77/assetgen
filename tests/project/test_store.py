@@ -274,6 +274,36 @@ def test_close_is_idempotent_and_releases_lock(tmp_path):
         writer.close()
 
 
+def test_events_append_after_store_close_is_refused(tmp_path):
+    root = tmp_path / "ClosedEvents.assetgen"
+    store = ProjectStore.create(root, "ClosedEvents")
+    first = Event(id="evt-1", type="project.created", timestamp=TIMESTAMP)
+    store.events.append(first)
+    events_path = store.paths.events
+    before = events_path.read_bytes()
+    retained_log = store.events
+    store.close()
+
+    closed_event = Event(id="evt-2", type="review.requested", timestamp=TIMESTAMP)
+    with pytest.raises(ConflictError):
+        store.events.append(closed_event)
+    with pytest.raises(ConflictError):
+        retained_log.append(closed_event)
+    with pytest.raises(ConflictError):
+        retained_log.recover()
+    assert events_path.read_bytes() == before
+
+    writer = ProjectStore.open(root, writable=True)
+    try:
+        with pytest.raises(ConflictError):
+            retained_log.append(closed_event)
+        assert events_path.read_bytes() == before
+        writer.events.append(closed_event)
+        assert writer.events.read() == (first, closed_event)
+    finally:
+        writer.close()
+
+
 def test_symlink_escape_is_refused(tmp_path):
     root = tmp_path / "Demo.assetgen"
     store = ProjectStore.create(root, "Demo")

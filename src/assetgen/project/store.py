@@ -210,6 +210,8 @@ class ProjectStore:
         if self._closed:
             return
         self._closed = True
+        self.writable = False
+        self.event_log.disable()
         if self._lock is not None:
             self._lock.release()
 
