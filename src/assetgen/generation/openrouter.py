@@ -279,7 +279,7 @@ class OpenRouterProvider:
             return None
         if not math.isfinite(value) or value < 0:
             return None
-        return value
+        return min(value, float(BACKOFF_CAP_S))
 
     def _send(
         self, request: HttpRequest, *, label: str = "OpenRouter"

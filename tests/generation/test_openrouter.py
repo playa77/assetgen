@@ -548,6 +548,21 @@ def test_invalid_retry_after_falls_back_to_bounded_exponential_backoff():
     assert clock.sleeps == [15.0]
 
 
+def test_oversized_retry_after_is_capped_at_backoff_cap():
+    provider, transport, clock = make_provider(
+        [
+            raw_response(500, b"busy", {"Retry-After": "86400"}),
+            json_response(200, generation_payload()),
+        ]
+    )
+
+    result = provider.generate(sample_request())
+
+    assert result.images == (ProviderImage(PNG, "image/png"),)
+    assert len(transport.requests) == 2
+    assert clock.sleeps == [60.0]
+
+
 def test_backoff_delay_is_exponential_and_capped():
     assert [_backoff_delay(attempt) for attempt in range(1, 6)] == [
         15.0,
