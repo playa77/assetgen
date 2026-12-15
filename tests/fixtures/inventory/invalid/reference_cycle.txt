@@ -1,0 +1,33 @@
+# AssetGen Inventory 1
+
+## Asset A-1
+Title: First asset
+Kind: sprite
+Order: 10
+Generate: yes
+References: A-2
+Size: 100x100
+Aspect: 1:1
+Alpha: opaque
+Format: png
+Destination: a/test.png
+Prompt:
+```text
+Draw it.
+```
+
+## Asset A-2
+Title: Second asset
+Kind: sprite
+Order: 20
+Generate: yes
+References: A-1
+Size: 100x100
+Aspect: 1:1
+Alpha: opaque
+Format: png
+Destination: a/second.png
+Prompt:
+```text
+Draw it too.
+```

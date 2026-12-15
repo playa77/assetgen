@@ -1,0 +1,147 @@
+"""Command-line interface for AssetGen."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from assetgen.domain.errors import ValidationFailed
+from assetgen.domain.models import Diagnostic, GroupDefinition
+from assetgen.formats.inventory import parse_inventory
+
+
+def _load_groups(project_path: Path) -> tuple[GroupDefinition, ...]:
+    data = json.loads(project_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("project.json must contain a JSON object")
+    raw_groups = data.get("groups", data.get("group_definitions", []))
+    if isinstance(raw_groups, list):
+        items = raw_groups
+    elif isinstance(raw_groups, dict):
+        items = []
+        for group_id, value in raw_groups.items():
+            if not isinstance(value, dict):
+                raise ValueError(
+                    f"group {group_id!r} definition must be a JSON object"
+                )
+            item = dict(value)
+            item.setdefault("id", group_id)
+            items.append(item)
+    else:
+        raise ValueError("project.json 'groups' must be a list or object")
+
+    groups: list[GroupDefinition] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("group definition must be a JSON object")
+        group_id = item.get("id")
+        display_name = item.get("display_name", item.get("displayName", item.get("name")))
+        aliases = item.get("aliases", [])
+        description = item.get("description", "")
+        if not isinstance(group_id, str) or not group_id:
+            raise ValueError("group definition requires a non-empty string 'id'")
+        if not isinstance(display_name, str) or not display_name:
+            raise ValueError(
+                f"group {group_id!r} requires a non-empty string 'display_name'"
+            )
+        if not isinstance(aliases, (list, tuple)) or any(
+            not isinstance(alias, str) for alias in aliases
+        ):
+            raise ValueError(f"group {group_id!r} 'aliases' must be a list of strings")
+        if not isinstance(description, str):
+            raise ValueError(f"group {group_id!r} 'description' must be a string")
+        try:
+            groups.append(
+                GroupDefinition(
+                    id=group_id,
+                    display_name=display_name,
+                    aliases=tuple(aliases),
+                    description=description,
+                )
+            )
+        except ValidationFailed as exc:
+            raise ValueError(str(exc)) from exc
+    return tuple(groups)
+
+
+def _format_diagnostic(diagnostic: Diagnostic) -> str:
+    location = f"line {diagnostic.line}" if diagnostic.line is not None else "document"
+    details = [location]
+    if diagnostic.asset_id is not None:
+        details.append(f"asset {diagnostic.asset_id}")
+    if diagnostic.field is not None:
+        details.append(f"field {diagnostic.field}")
+    return f"{' '.join(details)}: [{diagnostic.code}] {diagnostic.message}"
+
+
+def _validate_command(path: Path) -> int:
+    if path.is_dir():
+        inventory_path = path / "inventory.txt"
+        project_path = path / "project.json"
+    else:
+        inventory_path = path
+        project_path = path.parent / "project.json"
+
+    try:
+        text = inventory_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"error: cannot read inventory {inventory_path}: {exc}", file=sys.stderr)
+        return 2
+
+    groups: tuple[GroupDefinition, ...] | None = None
+    deferred = True
+    if project_path.exists():
+        try:
+            groups = _load_groups(project_path)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, ValidationFailed) as exc:
+            print(
+                f"error: cannot load group definitions from {project_path}: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        deferred = False
+
+    result = parse_inventory(text, groups=groups)
+    if result.diagnostics:
+        for diagnostic in result.diagnostics:
+            print(_format_diagnostic(diagnostic))
+        count = len(result.diagnostics)
+        print(f"{count} diagnostic{'s' if count != 1 else ''} found.")
+        return 1
+
+    count = len(result.assets)
+    print(f"Valid: {count} asset{'s' if count != 1 else ''}")
+    if deferred:
+        print("Group-existence validation deferred: no project.json found.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="assetgen",
+        description="AssetGen command-line interface.",
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    validate_parser = subparsers.add_parser(
+        "validate",
+        help="Validate an inventory file or project directory.",
+    )
+    validate_parser.add_argument(
+        "path",
+        type=Path,
+        metavar="PATH",
+        help="Project directory or inventory file to validate.",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command == "validate":
+        return _validate_command(args.path)
+    parser.error(f"unknown command {args.command!r}")
+    return 2

@@ -25,6 +25,9 @@ packaging = [
     "PyInstaller>=6.16,<7",
 ]
 
+[project.scripts]
+assetgen = "assetgen.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
