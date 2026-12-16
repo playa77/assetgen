@@ -132,6 +132,15 @@ def build_parser() -> argparse.ArgumentParser:
             "process events, and exit 0 without opening a project."
         ),
     )
+    parser.add_argument(
+        "--acceptance-report",
+        metavar="DIR",
+        type=Path,
+        help=(
+            "Run the nine isolated acceptance scenarios with the local "
+            "recording provider and write JSON/Markdown reports to DIR."
+        ),
+    )
     subparsers = parser.add_subparsers(dest="command")
     validate_parser = subparsers.add_parser(
         "validate",
@@ -159,6 +168,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         display_argv = list(sys.argv)
     else:
         display_argv = ["assetgen", *argv]
+    if args.acceptance_report is not None:
+        # Import Qt lazily so core CLI validation remains Qt-independent.
+        from assetgen.acceptance import RecordingImageProvider, run_acceptance
+        from assetgen.ui.application import create_application
+
+        create_application(display_argv)
+        report = run_acceptance(
+            args.acceptance_report, RecordingImageProvider()
+        )
+        for scenario in report.scenarios:
+            print(
+                f"{scenario.status.upper()}: {scenario.scenario_id} — "
+                f"{scenario.title}"
+            )
+            if scenario.error:
+                print(f"  {scenario.error}")
+        json_path = Path(report.report_dir) / "acceptance-report.json"
+        print(f"Acceptance report: {json_path}")
+        if report.all_passed:
+            print("All 9 acceptance scenarios passed.")
+            return 0
+        failed = [s for s in report.scenarios if not s.passed]
+        print(
+            f"Acceptance failed: {len(failed)} of {len(report.scenarios)} "
+            "scenarios failed.",
+            file=sys.stderr,
+        )
+        return 1
     # Import Qt lazily so core CLI validation remains Qt-independent.
     from assetgen.ui.application import launch_gui, run_smoke_test
 
@@ -168,3 +205,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return launch_gui(display_argv)
     parser.error(f"unknown command {args.command!r}")
     return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
