@@ -1,0 +1,49 @@
+# AssetGen Inventory 1
+
+## Asset REF-PC
+Title: Protagonist identity reference sheet
+Kind: reference
+Groups: character/protagonist
+Order: 10
+Generate: yes
+References:
+Size: 2048x2048
+Source size: 2048x2048
+Aspect: 1:1
+Alpha: opaque
+Format: png
+Destination: assets/references/REF-PC.png
+Mood: Grounded, restrained, and visually consistent with the project style.
+X-owner: art
+Acceptance:
+```text
+The three requested views are present, identity details agree, and the lower-right space is empty.
+```
+Prompt:
+````text
+line one
+
+  line two with unicode — and ``` inline
+````
+
+## Asset CH-NI-neutral
+Title: Nika Voss — neutral sprite
+Kind: sprite
+Groups: character/nika
+Order: 20
+Generate: yes
+References: REF-PC
+Size: 1200x1600
+Aspect: 3:4
+Alpha: transparent
+Format: png
+Destination: game/images/characters/CH-NI-neutral.png
+Mood: Grounded and restrained.
+Acceptance:
+```text
+The figure, clothing, expression, framing, and real alpha meet the project requirements.
+```
+Prompt:
+```text
+Create Nika Voss's neutral character sprite…
+```

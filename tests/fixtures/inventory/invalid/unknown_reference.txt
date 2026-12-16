@@ -1,0 +1,17 @@
+# AssetGen Inventory 1
+
+## Asset A-1
+Title: Test asset
+Kind: sprite
+Order: 10
+Generate: yes
+References: A-9
+Size: 100x100
+Aspect: 1:1
+Alpha: opaque
+Format: png
+Destination: a/test.png
+Prompt:
+```text
+Draw it.
+```
