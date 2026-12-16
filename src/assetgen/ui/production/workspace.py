@@ -358,8 +358,11 @@ class ProductionWorkspace(QWidget):
         }
         for action in self._action_map.values():
             self.addAction(action)
+        # Only mutating actions participate in the gate; inspection actions
+        # (search/compare/next/previous) stay independent so repeated
+        # read-only gate calls can never disable them.
+        for action in (self.generate_action, self.approve_action):
             self._gate.register(action)
-        # Mutating actions are validated below; compare is inspection.
         self.generate_action.setProperty("mutating", True)
         self.approve_action.setProperty("mutating", True)
 

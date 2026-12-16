@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from assetgen.approval import ApprovalService
 from assetgen.domain.models import ImageFormat
+from assetgen.ui.controllers import MutationGate
 from assetgen.ui.production import (
     AssetBrowser,
     AssetFilterModel,
@@ -407,6 +408,35 @@ def test_asset_browser_controls_filter_search_presentation_and_refresh(
     assert other.search_edit.text() == "forest"
     assert other.status_combo.currentData() == "approved"
     assert other.presentation == "grid"
+
+
+def test_asset_browser_controls_stay_enabled_under_repeated_read_only_gate(
+    qapp, make_store, asset_factory
+):
+    store = make_store(
+        (
+            asset_factory("A", order=10),
+            asset_factory("B", order=20),
+        )
+    )
+    gate = MutationGate()
+    browser = AssetBrowser(store, "original", mutation_gate=gate)
+    gate.set_read_only(True, "Project is open read-only in another window")
+    gate.set_read_only(True, "Project is open read-only in another window")
+    qapp.processEvents()
+    assert browser.search_edit.isEnabled()
+    assert browser.search_button.isEnabled()
+    assert browser.list_view.isEnabled()
+    assert browser.status_combo.isEnabled()
+    assert browser.type_combo.isEnabled()
+    assert browser.group_combo.isEnabled()
+    assert browser.sort_combo.isEnabled()
+    assert browser.list_button.isEnabled()
+    assert browser.grid_button.isEnabled()
+    assert browser.previous_asset_button.isEnabled()
+    assert browser.next_suggested_button.isEnabled()
+    assert browser.next_asset_button.isEnabled()
+    assert browser.request_next_suggested() == "A"
 
 
 def test_next_suggested_selects_first_eligible_pending_and_skips_generate_no(

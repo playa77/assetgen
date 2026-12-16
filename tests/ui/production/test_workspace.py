@@ -399,6 +399,68 @@ def test_mutation_gate_read_only_disables_mutators_but_keeps_inspection(
     workspace.close()
 
 
+def test_repeated_read_only_gate_calls_keep_inspection_actions_available(
+    qapp, make_store, add_attempt, asset_factory
+):
+    store = make_store(
+        (
+            asset_factory("A", order=10),
+            asset_factory("B", order=20),
+            asset_factory("C", order=30),
+        )
+    )
+    add_attempt(store, "B", number=1)
+    WorkingRepository(store).save_prompt_override("original", "B", "Working B")
+    gate = MutationGate()
+    workspace = ProductionWorkspace(store=store, mutation_gate=gate)
+    workspace.show()
+    qapp.processEvents()
+    workspace.select_asset("B")
+    details = workspace.details
+
+    assert workspace.generate_action.isEnabled()
+    assert details.generate_button.isEnabled()
+    assert workspace.approve_action.isEnabled()
+    assert details.approve_button.isEnabled()
+    assert details.prompt_save_button.isEnabled()
+    assert details.use_inventory_prompt_button.isEnabled()
+    assert workspace.search_action.isEnabled()
+    assert workspace.compare_action.isEnabled()
+    assert details.compare_button.isEnabled()
+    assert workspace.next_action.isEnabled()
+    assert workspace.browser.next_suggested_button.isEnabled()
+    assert workspace.previous_asset_action.isEnabled()
+    assert workspace.next_asset_action.isEnabled()
+
+    # Repeating the same read-only state must not re-disable inspection actions.
+    gate.set_read_only(True, "Project is open read-only in another window")
+    gate.set_read_only(True, "Project is open read-only in another window")
+    gate.set_read_only(True, "Project is open read-only in another window")
+    qapp.processEvents()
+
+    assert workspace.read_only
+    assert not workspace.generate_action.isEnabled()
+    assert not details.generate_button.isEnabled()
+    assert not workspace.approve_action.isEnabled()
+    assert not details.approve_button.isEnabled()
+    assert details.prompt_editor.isReadOnly()
+    assert not details.prompt_save_button.isEnabled()
+    assert not details.use_inventory_prompt_button.isEnabled()
+
+    assert workspace.search_action.isEnabled()
+    assert workspace.browser.search_edit.isEnabled()
+    assert workspace.browser.list_view.isEnabled()
+    assert workspace.compare_action.isEnabled()
+    assert details.compare_button.isEnabled()
+    assert workspace.next_action.isEnabled()
+    assert workspace.browser.next_suggested_button.isEnabled()
+    assert workspace.previous_asset_action.isEnabled()
+    assert workspace.browser.previous_asset_button.isEnabled()
+    assert workspace.next_asset_action.isEnabled()
+    assert workspace.browser.next_asset_button.isEnabled()
+    workspace.close()
+
+
 def test_workspace_embeds_in_main_window_and_shares_mutation_gate(
     qapp, tmp_path, make_store, add_attempt, asset_factory
 ):
