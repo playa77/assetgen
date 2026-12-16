@@ -22,8 +22,15 @@ from assetgen.formats.jsonio import loads_json
 from assetgen.generation import ProviderImage
 from assetgen.generation.service import AttemptRecorder
 from assetgen.importers import ExitWoundImporter
-from assetgen.integrations import SyncActionKind, SyncConfirmation, SyncPlan, SyncReport
+from assetgen.integrations import (
+    SyncActionKind,
+    SyncConfirmation,
+    SyncPlan,
+    SyncReport,
+    TargetLink,
+)
 from assetgen.integrations.exitwound import ExitWoundSynchronizer
+from assetgen.integrations.targets import target_fingerprint
 from assetgen.media.figures import figure_rows
 from assetgen.project.store import ProjectStore
 
@@ -694,3 +701,150 @@ def test_first_preview_is_complete_for_a_newly_linked_checkout(
         "BG01",
         "CH-NI-neutral",
     ]
+
+
+def test_first_sync_all_four_registers_external_edits_conflict(project):
+    store, sync, target, _source, _info = project
+    for rel in REGISTER_DESTS:
+        path = target / rel
+        entries = loads_json(path.read_text(encoding="utf-8"))
+        entries[0]["external_edit"] = f"edited-{rel}"
+        path.write_text(
+            json.dumps(entries, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+    before_target = tree_snapshot(target)
+    integration_path = store.paths.integration_file("main")
+    before_integration = integration_path.read_bytes()
+    before_events = store.paths.events.read_bytes()
+
+    plan = sync.preview("main", target)
+
+    assert plan.target_validated is False
+    assert {conflict.destination for conflict in plan.conflicts} == set(
+        REGISTER_DESTS
+    )
+    assert all(
+        action.destination not in REGISTER_DESTS for action in plan.actions
+    )
+    with pytest.raises(SyncConflict):
+        sync.apply(plan, SyncConfirmation(plan.plan_hash, False))
+    assert tree_snapshot(target) == before_target
+    assert integration_path.read_bytes() == before_integration
+    assert store.paths.events.read_bytes() == before_events
+
+
+def test_new_approval_with_incomplete_import_metadata_uses_attempt_master(
+    project,
+):
+    store, sync, target, _source, _info = project
+    integration_path = store.paths.integration_file("main")
+    raw = loads_json(integration_path.read_text(encoding="utf-8"))
+    meta = raw["assets"]["REF-NI"]
+    previous_source = (
+        store.root / meta["source_master"]["path"]
+    ).read_bytes()
+    meta.pop("approval_record", None)
+    if isinstance(meta.get("export"), dict):
+        for key in ("sha256", "recorded_sha256"):
+            meta["export"].pop(key, None)
+    integration_path.write_text(
+        json.dumps(raw, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    new_master = png_bytes(color=(17, 203, 91, 255))
+    assert new_master != previous_source
+    record_attempt(store, "main", "REF-NI", new_master, number=2)
+    ApprovalService(store).approve(
+        "main",
+        "REF-NI",
+        2,
+        actor="operator",
+        acknowledged_warnings=("dimensions_mismatch",),
+    )
+    approval = ApprovalService(store).current_approval("main", "REF-NI")
+    assert approval is not None
+    assert approval.master_sha256 == sha256(new_master)
+    assert approval.master_sha256 != sha256(previous_source)
+
+    plan = sync.preview("main", target)
+    assert plan.conflicts == ()
+    sync.apply(plan, plan.confirm())
+
+    assert (target / "assets/source/REF-NI.png").read_bytes() == new_master
+    approvals = loads_json(
+        (target / "assets/approvals.json").read_text(encoding="utf-8")
+    )
+    entry = next(
+        item for item in approvals if item["asset_id"] == "REF-NI"
+    )
+    assert entry["source_sha256"] == approval.master_sha256
+    assert entry["export_sha256"] == approval.export_sha256
+    manifest = loads_json(
+        (target / "game/content/assets.json").read_text(encoding="utf-8")
+    )
+    manifest_entry = next(
+        item for item in manifest if item["id"] == "REF-NI"
+    )
+    assert manifest_entry["sha256"] == approval.export_sha256
+
+
+def test_forged_target_link_fields_are_refused(project):
+    store, sync, target, _source, _info = project
+    config = store.load_config()
+    fingerprint = target_fingerprint(target)
+    valid = TargetLink(
+        project_uuid=config.project_uuid,
+        adapter_id="exitwound",
+        root=target,
+        fingerprint=fingerprint,
+    )
+    forged_links = (
+        TargetLink(
+            project_uuid="11111111-1111-1111-1111-111111111111",
+            adapter_id="exitwound",
+            root=target,
+            fingerprint=fingerprint,
+        ),
+        TargetLink(
+            project_uuid=config.project_uuid,
+            adapter_id="folder-export",
+            root=target,
+            fingerprint=fingerprint,
+        ),
+        TargetLink(
+            project_uuid=config.project_uuid,
+            adapter_id="exitwound",
+            root=target,
+            fingerprint="0" * 64,
+        ),
+    )
+    before_target = tree_snapshot(target)
+    integration_path = store.paths.integration_file("main")
+    before_integration = integration_path.read_bytes()
+    before_events = store.paths.events.read_bytes()
+
+    for forged in forged_links:
+        with pytest.raises(ValidationFailed):
+            sync.preview("main", forged)
+
+    plan = sync.preview("main", valid)
+    forged_plan = SyncPlan(
+        set_id=plan.set_id,
+        target=forged_links[-1],
+        mirror=plan.mirror,
+        actions=plan.actions,
+        conflicts=plan.conflicts,
+        missing_approvals=plan.missing_approvals,
+        target_validated=plan.target_validated,
+    )
+    with pytest.raises(ValidationFailed):
+        sync.apply(
+            forged_plan,
+            SyncConfirmation(forged_plan.plan_hash, False),
+        )
+
+    assert tree_snapshot(target) == before_target
+    assert integration_path.read_bytes() == before_integration
+    assert store.paths.events.read_bytes() == before_events

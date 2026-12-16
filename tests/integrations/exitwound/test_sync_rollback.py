@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+from assetgen.approval import ApprovalService
 from assetgen.domain.errors import IntegrityError
 from assetgen.importers import ExitWoundImporter
 from assetgen.integrations import SyncActionKind
@@ -175,3 +176,66 @@ def test_event_append_failure_rolls_back_external_and_integration_writes(
     for destination in list(EXPORT_DESTS.values()) + list(SOURCE_DESTS.values()):
         assert (target / destination).is_file()
         assert sha256_file(target / destination) != ""
+
+
+@pytest.fixture
+def synced_project(tmp_path):
+    source = tmp_path / "source"
+    info = build_current_checkout(source)
+    target = tmp_path / "target"
+    shutil.copytree(source, target)
+    destination = tmp_path / "Imported.assetgen"
+    importer = ExitWoundImporter()
+    plan = importer.plan(source, info["document_path"], destination)
+    importer.execute(plan, plan.plan_hash)
+    store = ProjectStore.open(destination, writable=True)
+    try:
+        sync = ExitWoundSynchronizer(store)
+        first = sync.preview("main", target)
+        sync.apply(first, first.confirm())
+        ApprovalService(store).revoke("main", "BG01", actor="operator")
+        yield store, sync, target
+    finally:
+        store.close()
+
+
+def test_mirror_delete_unlink_failure_rolls_back_at_every_boundary(
+    synced_project,
+):
+    store, sync, target = synced_project
+    plan = sync.preview("main", target, mirror_incomplete=True)
+    assert plan.mirror is True
+    assert len(plan.deletions) >= 2
+    deletion_paths = {
+        target.resolve() / action.destination
+        for action in plan.deletions
+    }
+    before_target = tree_snapshot(target)
+    integration_path = store.paths.integration_file("main")
+    before_integration = integration_path.read_bytes()
+    before_events = store.paths.events.read_bytes()
+
+    real_unlink = Path.unlink
+    for boundary in range(1, len(plan.deletions) + 1):
+        calls = {"count": 0}
+
+        def failing_unlink(path, *args, **kwargs):
+            if path in deletion_paths:
+                calls["count"] += 1
+                if calls["count"] >= boundary:
+                    raise OSError(errno.EIO, "simulated unlink failure")
+            return real_unlink(path, *args, **kwargs)
+
+        with patch("pathlib.Path.unlink", failing_unlink):
+            with pytest.raises(IntegrityError):
+                sync.apply(plan, plan.confirm(allow_deletions=True))
+
+        assert tree_snapshot(target) == before_target, f"boundary {boundary}"
+        assert integration_path.read_bytes() == before_integration
+        assert store.paths.events.read_bytes() == before_events
+        assert sibling_temps(target) == []
+
+    report = sync.apply(plan, plan.confirm(allow_deletions=True))
+    assert report.deletions == plan.deletions
+    for action in plan.deletions:
+        assert not (target / action.destination).exists()

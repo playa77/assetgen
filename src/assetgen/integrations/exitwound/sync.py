@@ -27,7 +27,7 @@ from assetgen.domain.models import (
 from assetgen.domain.project import AssetApproval, Event, utc_now, validate_set_id
 from assetgen.formats.jsonio import dumps_json, loads_json, read_json
 from assetgen.generation.service import AttemptRecorder
-from assetgen.importers.exitwound.rules import ExitWoundRules
+from assetgen.importers.exitwound.rules import ExitWoundRules, MODEL_RELATIVE_PATH
 from assetgen.importers.exitwound.state import ADAPTER_ID, REGISTERS
 from assetgen.integrations.base import (
     SyncAction,
@@ -257,6 +257,15 @@ class ExitWoundSynchronizer:
     def _resolve_target(self, target: Any, project_uuid: str) -> TargetLink:
         if isinstance(target, TargetLink):
             link = target
+            if link.project_uuid != project_uuid:
+                raise ValidationFailed(
+                    "target link belongs to a different project"
+                )
+            if link.adapter_id != ADAPTER_ID:
+                raise ValidationFailed(
+                    f"target link adapter {link.adapter_id!r} is not "
+                    f"{ADAPTER_ID!r}"
+                )
         elif isinstance(target, (str, Path)):
             try:
                 root = Path(target).expanduser()
@@ -287,6 +296,10 @@ class ExitWoundSynchronizer:
         if not resolved.is_dir():
             raise ValidationFailed(
                 f"target root {link.root} is not an existing directory"
+            )
+        if link.fingerprint != target_fingerprint(link.root):
+            raise ValidationFailed(
+                "target link fingerprint does not match its target root"
             )
         return link
 
@@ -384,37 +397,49 @@ class ExitWoundSynchronizer:
     def _source_matches_import(
         self, raw_integration: Mapping[str, Any], asset_id: str, approval: AssetApproval
     ) -> bool:
+        """Return True only when imported metadata positively matches ``approval``.
+
+        Imported source masters are distinct from attempt masters, so their own
+        SHA-256 cannot be compared to the approval master hash. The metadata
+        recorded alongside the master (approval record or export hashes) must
+        therefore contain at least one usable SHA-256 that matches the current
+        approval, and no contradicted hash; missing metadata never authorizes
+        using the imported source.
+        """
+
         assets_meta = raw_integration.get("assets")
         if not isinstance(assets_meta, Mapping):
             return False
         meta = assets_meta.get(asset_id)
         if not isinstance(meta, Mapping):
             return False
+        matched = False
         approval_record = meta.get("approval_record")
         if isinstance(approval_record, Mapping):
             old_master = approval_record.get("master_sha256")
-            if _is_sha256(old_master) and old_master != approval.master_sha256:
-                return False
+            if _is_sha256(old_master):
+                if old_master != approval.master_sha256:
+                    return False
+                matched = True
             old_sha = approval_record.get("sha256")
-            if _is_sha256(old_sha) and old_sha not in (
-                approval.master_sha256,
-                approval.export_sha256,
-            ):
-                return False
-            return True
+            if _is_sha256(old_sha):
+                if old_sha not in (
+                    approval.master_sha256,
+                    approval.export_sha256,
+                ):
+                    return False
+                matched = True
         export_meta = meta.get("export")
         if isinstance(export_meta, Mapping):
-            candidates = [
-                value
-                for value in (
-                    export_meta.get("recorded_sha256"),
-                    export_meta.get("sha256"),
-                )
-                if _is_sha256(value)
-            ]
-            if candidates and approval.export_sha256 not in candidates:
-                return False
-        return True
+            for value in (
+                export_meta.get("recorded_sha256"),
+                export_meta.get("sha256"),
+            ):
+                if _is_sha256(value):
+                    if value != approval.export_sha256:
+                        return False
+                    matched = True
+        return matched
 
     # ---- project set file preparation ----------------------------------
 
@@ -1152,15 +1177,80 @@ class ExitWoundSynchronizer:
             rel: _copy_json(list(snapshots[rel].entries))
             for rel, _key in REGISTERS
         }
-        # If at least one target register still matches the imported snapshot,
-        # the target looks like the imported checkout and unchanged-file hash
-        # checks protect external edits since import. A wholly different
-        # target (for example a newly linked checkout) gets a complete first
-        # preview instead.
-        import_baseline_active = any(
-            target_registers[rel] == captured_register_entries[rel]
-            for rel, _key in REGISTERS
-        )
+
+        def target_matches_import_baseline() -> bool:
+            """Return whether the target retains any captured import artifact.
+
+            External edits to all four registers cannot turn an imported
+            checkout into a new target: the captured model source, exports, or
+            source masters still identify it (and unchanged artifacts), while
+            a wholly unrelated/empty target has no positive match at all.
+            """
+
+            if any(
+                target_registers[rel] == captured_register_entries[rel]
+                for rel, _key in REGISTERS
+            ):
+                return True
+            if _is_sha256(rules.source_sha256):
+                marker_rel = MODEL_RELATIVE_PATH.as_posix()
+                marker = resolve_target_path(link.root, marker_rel)
+                try:
+                    marker_info = marker.lstat()
+                except FileNotFoundError:
+                    marker_info = None
+                except OSError as exc:
+                    raise SyncConflict(
+                        f"cannot inspect target model source {marker_rel!r}: {exc}"
+                    ) from exc
+                if marker_info is not None:
+                    if not stat.S_ISREG(marker_info.st_mode):
+                        return True
+                    try:
+                        marker_bytes = marker.read_bytes()
+                    except OSError as exc:
+                        raise SyncConflict(
+                            f"cannot read target model source {marker_rel!r}: {exc}"
+                        ) from exc
+                    if _sha256_bytes(marker_bytes) == rules.source_sha256:
+                        return True
+            for asset in assets:
+                prepared = approved.get(asset.id)
+                if prepared is None:
+                    continue
+                for destination, slot in (
+                    (str(asset.output.destination), "export"),
+                    (prepared.source_target, "source_master"),
+                ):
+                    baseline = self._captured_baseline(
+                        raw_integration, asset.id, slot
+                    )
+                    if baseline is None:
+                        continue
+                    resolved = resolved_paths.get(destination)
+                    if resolved is None:
+                        continue
+                    try:
+                        info = resolved.lstat()
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        raise SyncConflict(
+                            f"cannot inspect target path {destination!r}: {exc}"
+                        ) from exc
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    try:
+                        current_bytes = resolved.read_bytes()
+                    except OSError as exc:
+                        raise SyncConflict(
+                            f"cannot read target file {destination!r}: {exc}"
+                        ) from exc
+                    if _sha256_bytes(current_bytes) == baseline:
+                        return True
+            return False
+
+        import_baseline_active = target_matches_import_baseline()
 
         def add_file_action(
             *,
