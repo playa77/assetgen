@@ -115,10 +115,15 @@ def test_missing_and_mismatching_files_are_itemized_and_block_references(tmp_pat
             "missing_attempt_file",
         } <= blocking_codes
         unresolved = integration["source"]["unresolved_attempts"]
-        assert any(
-            item["asset_id"] == "REF-PC" and item["attempt_number"] == 2
+        unresolved_item = next(
+            item
             for item in unresolved
+            if item["asset_id"] == "REF-PC" and item["attempt_number"] == 2
         )
+        assert unresolved_item["prompt_text"] == "Second REF-PC prompt text."
+        assert unresolved_item["record"]["prompt"] == "Second REF-PC prompt text."
+        assert unresolved_item["prompt_path"] == "prompt.txt"
+        assert unresolved_item["prompt_unavailable_marker"] is None
     finally:
         store.close()
 

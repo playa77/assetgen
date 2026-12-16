@@ -273,6 +273,70 @@ def test_current_state_import_preserves_sets_attempts_registers_and_source(tmp_p
         store.close()
 
 
+def test_absolute_in_checkout_source_paths_stay_relative_in_integration(tmp_path):
+    source = tmp_path / "source"
+    info = build_current_checkout(source)
+
+    provenance_path = source / "assets/source/provenance.json"
+    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    for entry in provenance:
+        if entry.get("asset_id") == "REF-PC":
+            entry["path"] = str((source / "assets/source/REF-PC.png").resolve())
+    provenance_path.write_text(
+        json.dumps(provenance, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    spare_path = source / "tools/imagegen/asset-sets/spare/set.json"
+    spare = json.loads(spare_path.read_text(encoding="utf-8"))
+    spare_record = spare["assets"]["REF-PC"]
+    spare_record["destination"]["path"] = str(
+        (
+            source
+            / "tools/imagegen/asset-sets/spare/files/assets/references/REF-PC.png"
+        ).resolve()
+    )
+    spare_record["source"]["path"] = str(
+        (
+            source
+            / "tools/imagegen/asset-sets/spare/files/assets/source/REF-PC.png"
+        ).resolve()
+    )
+    spare_path.write_text(
+        json.dumps(spare, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    destination = tmp_path / "PortablePaths.assetgen"
+    importer = ExitWoundImporter()
+    plan = importer.plan(source, info["document_path"], destination)
+    assert plan.issues == ()
+    report = importer.execute(plan, plan.plan_hash)
+    assert report.issues == ()
+
+    store = ProjectStore.open(destination, writable=False)
+    try:
+        main_integration = read_json(store.paths.integration_file("main"))
+        main_source = main_integration["assets"]["REF-PC"]["source_master"]
+        assert main_source["source_path"] == "assets/source/REF-PC.png"
+        assert not Path(main_source["source_path"]).is_absolute()
+        assert str(source) not in json.dumps(main_integration)
+
+        spare_integration = read_json(store.paths.integration_file("spare"))
+        spare_meta = spare_integration["assets"]["REF-PC"]
+        assert spare_meta["export"]["source_path"] == (
+            "tools/imagegen/asset-sets/spare/files/assets/references/REF-PC.png"
+        )
+        assert spare_meta["source_master"]["source_path"] == (
+            "tools/imagegen/asset-sets/spare/files/assets/source/REF-PC.png"
+        )
+        assert not Path(spare_meta["export"]["source_path"]).is_absolute()
+        assert not Path(spare_meta["source_master"]["source_path"]).is_absolute()
+        assert str(source) not in json.dumps(spare_integration)
+    finally:
+        store.close()
+
+
 def test_old_attempt_without_prompt_is_marked_prompt_not_recorded(tmp_path):
     source = tmp_path / "source"
     info = build_current_checkout(source)

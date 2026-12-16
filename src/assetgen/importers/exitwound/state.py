@@ -1270,7 +1270,7 @@ def _source_master_detail(
         "media_type": inspection.media_type,
         "width": inspection.width,
         "height": inspection.height,
-        "source_path": relation,
+        "source_path": source_rel,
         "expected_sha256": expected,
     }
 
@@ -1631,7 +1631,15 @@ def _approval_detail(
         "path": project_export_rel,
         "sha256": actual_export_sha,
         "recorded_sha256": export_state_hash,
-        "source_path": relation,
+        "source_path": (
+            export_source_rel
+            if export_source_rel is not None
+            else (
+                relation
+                if isinstance(relation, str) and not Path(relation).is_absolute()
+                else PurePosixPath(str(relation).replace("\\", "/")).name
+            )
+        ),
         "media_type": inspection.media_type if inspection is not None else None,
         "width": inspection.width if inspection is not None else None,
         "height": inspection.height if inspection is not None else None,
@@ -2099,10 +2107,27 @@ def _plan_attempt_entry(
         set_id=set_id,
     )
     if not images:
+        unresolved_record = sanitize_portable(
+            source_root,
+            dict(raw),
+            issues,
+            location=f"sets/{set_id}/attempts/{aid}/{attempt_number:03d}/source_record",
+            set_id=set_id,
+        )
+        if (
+            isinstance(unresolved_record, dict)
+            and prompt_text is not None
+            and "prompt" not in unresolved_record
+        ):
+            unresolved_record["prompt"] = prompt_text
         return None, {
             "asset_id": aid,
             "attempt_number": attempt_number,
-            "record": portable_record,
+            "prompt_text": prompt_text,
+            "prompt_path": prompt_path,
+            "prompt_sha256": prompt_sha256,
+            "prompt_unavailable_marker": prompt_marker,
+            "record": unresolved_record,
         }
     specification = {
         "source": "exitwound",
