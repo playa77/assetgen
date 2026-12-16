@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -17,6 +18,89 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = ROOT / "packaging" / "assetgen.spec"
 EXE = ROOT / "dist" / "assetgen" / "assetgen"
 WARN_FILE = ROOT / "build" / "assetgen" / "warn-assetgen.txt"
+
+REQUIRED_RUNTIME_MODULES = ("PIL", "PySide6", "keyring", "platformdirs", "assetgen")
+_MISSING_MODULE_LINE_RE = re.compile(
+    r"^missing module named (?P<quote>['\"]?)(?P<name>[^\s'\"]+)(?P=quote)(?=\s|$)"
+)
+
+
+def _missing_required_runtime_imports(warnings_text: str) -> list[str]:
+    """Return required runtime module names reported as missing by PyInstaller.
+
+    PyInstaller writes simple missing names unquoted (for example
+    ``missing module named PIL - imported by ...``) and dotted names quoted
+    (for example ``missing module named 'gi.repository' - imported by ...``).
+    Both forms, plus double-quoted variants, are accepted here and checked by
+    import-package prefix so any missing ``PIL.*``, ``PySide6.*``, ``keyring.*``,
+    ``platformdirs.*``, or ``assetgen.*`` module is rejected.
+    """
+
+    matches: list[str] = []
+    for line in warnings_text.splitlines():
+        match = _MISSING_MODULE_LINE_RE.match(line)
+        if match is None:
+            continue
+        name = match.group("name")
+        if any(
+            name == required or name.startswith(required + ".")
+            for required in REQUIRED_RUNTIME_MODULES
+        ):
+            matches.append(name)
+    return matches
+
+
+def test_pyinstaller_warning_inspection_rejects_required_runtime_imports():
+    required_names = (
+        "PIL",
+        "PIL.Image",
+        "PIL.ImageDraw",
+        "PySide6",
+        "PySide6.QtCore",
+        "keyring",
+        "keyring.backends",
+        "platformdirs",
+        "assetgen",
+        "assetgen.acceptance",
+    )
+    for name in required_names:
+        for line in (
+            f"missing module named {name} - imported by assetgen.cli (top-level)",
+            f"missing module named '{name}' - imported by assetgen.cli (top-level)",
+            f'missing module named "{name}" - imported by assetgen.cli (top-level)',
+        ):
+            assert _missing_required_runtime_imports(line) == [name]
+
+    optional_text = "\n".join(
+        (
+            "missing module named dbus - imported by keyring.backends.kwallet (optional)",
+            "missing module named defusedxml - imported by PIL.Image (optional)",
+            "missing module named olefile - imported by PIL.FpxImagePlugin (top-level)",
+            "missing module named jnius - imported by platformdirs._android (delayed)",
+            "missing module named 'gi.repository' - imported by keyring.backends.libsecret (optional)",
+            "missing module named win32cred - imported by keyring.backends.Windows (optional)",
+            "missing module named 'collections.abc' - imported by typing (top-level)",
+            "This file lists modules PyInstaller was not able to find.",
+        )
+    )
+    assert _missing_required_runtime_imports(optional_text) == []
+
+    combined = optional_text + "\n" + "\n".join(
+        (
+            "missing module named PIL.Image - imported by assetgen.acceptance (top-level)",
+            "missing module named 'PySide6.QtGui' - imported by assetgen.ui.main_window (top-level)",
+            "missing module named keyring - imported by assetgen.project.secrets (top-level)",
+            "missing module named platformdirs - imported by assetgen.project.settings (top-level)",
+            "missing module named 'assetgen.cli' - imported by __main__ (top-level)",
+        )
+    )
+    assert _missing_required_runtime_imports(combined) == [
+        "PIL.Image",
+        "PySide6.QtGui",
+        "keyring",
+        "platformdirs",
+        "assetgen.cli",
+    ]
 
 
 def _newest_input_mtime() -> float:
@@ -252,16 +336,8 @@ def test_packaged_executable_smoke_acceptance_and_first_run_configuration(
         encoding="utf-8"
     )
     warnings_text = WARN_FILE.read_text(encoding="utf-8", errors="replace")
-    forbidden = (
-        "missing module named 'PIL",
-        "missing module named 'Pillow",
-        "missing module named 'PySide6",
-        "missing module named 'keyring",
-        "missing module named 'platformdirs",
-        "missing module named 'assetgen",
-    )
-    for marker in forbidden:
-        assert marker not in warnings_text, marker
+    missing_required = _missing_required_runtime_imports(warnings_text)
+    assert missing_required == [], missing_required
 
     # No writes outside the isolated sandbox/report, no source checkout
     # changes, and no real home configuration changes.
