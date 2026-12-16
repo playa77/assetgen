@@ -151,3 +151,49 @@ def test_workspace_canonical_text_export_and_format_help(
     assert QGuiApplication.clipboard().text() == expected
     workspace.copy_format_help()
     assert QGuiApplication.clipboard().text() == workspace.format_help_text()
+
+
+def test_model_parent_indexes_match_all_sibling_and_deep_nodes(
+    qapp, make_store, asset_factory
+):
+    store = make_store(
+        (
+            asset_factory("A", order=10, references=("B", "C")),
+            asset_factory("B", order=20, references=("D",)),
+            asset_factory("C", order=30),
+            asset_factory("D", order=40),
+            asset_factory("E", order=50, references=("A",)),
+        )
+    )
+    view = DependencyView(store)
+    view.set_asset("A")
+    model = view.model
+    checked_siblings = 0
+    checked_deep = 0
+    for top_row in range(model.rowCount()):
+        top_index = model.index(top_row, 0)
+        assert top_index.isValid()
+        assert not model.parent(top_index).isValid()
+        for child_row in range(model.rowCount(top_index)):
+            child_index = model.index(child_row, 0, top_index)
+            assert child_index.isValid()
+            parent_index = model.parent(child_index)
+            assert parent_index.isValid()
+            assert parent_index.row() == top_row
+            assert parent_index.column() == 0
+            assert parent_index == top_index
+            assert parent_index.internalPointer() is top_index.internalPointer()
+            assert model.data(parent_index) == model.data(top_index)
+            checked_siblings += 1
+            for grand_row in range(model.rowCount(child_index)):
+                grand_index = model.index(grand_row, 0, child_index)
+                assert grand_index.isValid()
+                grand_parent = model.parent(grand_index)
+                assert grand_parent.isValid()
+                assert grand_parent.row() == child_row
+                assert grand_parent.column() == 0
+                assert grand_parent == child_index
+                assert model.data(grand_parent) == model.data(child_index)
+                checked_deep += 1
+    assert checked_siblings >= 3  # B, C, and dependent E
+    assert checked_deep >= 1

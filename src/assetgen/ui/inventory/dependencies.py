@@ -126,8 +126,7 @@ class DependencyTreeModel(QAbstractItemModel):
         parent_node = self._parents.get(id(node))
         if parent_node is None or parent_node is self._root:
             return QModelIndex()
-        grandparent = self._parents.get(id(parent_node))
-        row = self._rows.get(id(node), 0)
+        row = self._rows.get(id(parent_node), 0)
         return self.createIndex(row, 0, parent_node)
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):

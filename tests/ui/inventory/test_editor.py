@@ -671,3 +671,71 @@ def test_read_only_gating_disables_mutators_keeps_browsing(
         assert ws2.asset_editor.save_asset() is False
     finally:
         read_only_store.close()
+
+
+def test_ui_routes_create_raw_replace_and_blockers_through_public_api(
+    qapp, make_store, asset_factory, add_attempt, monkeypatch
+):
+    from dataclasses import replace
+
+    store = make_store(
+        (
+            asset_factory("A", order=10),
+            asset_factory("B", order=20, references=("A",)),
+        )
+    )
+    add_attempt(store, "A", number=1)
+    calls: list[tuple] = []
+    original_history = InventoryService.has_production_history
+    original_blocker = InventoryService.production_blocker
+    original_create = InventoryService.create_asset
+    original_replace = InventoryService.replace_inventory
+
+    def spy_history(self, asset_id):
+        calls.append(("history", asset_id))
+        return original_history(self, asset_id)
+
+    def spy_blocker(self, asset_id):
+        calls.append(("blocker", asset_id))
+        return original_blocker(self, asset_id)
+
+    def spy_create(self, asset, expected_hash, *, actor=None):
+        calls.append(("create", asset.id))
+        return original_create(self, asset, expected_hash, actor=actor)
+
+    def spy_replace(self, text, expected_hash, *, actor=None):
+        calls.append(("replace", len(text)))
+        return original_replace(self, text, expected_hash, actor=actor)
+
+    monkeypatch.setattr(InventoryService, "has_production_history", spy_history)
+    monkeypatch.setattr(InventoryService, "production_blocker", spy_blocker)
+    monkeypatch.setattr(InventoryService, "create_asset", spy_create)
+    monkeypatch.setattr(InventoryService, "replace_inventory", spy_replace)
+
+    workspace = InventoryWorkspace(store, confirm=lambda _message: True)
+    editor = workspace.asset_editor
+    editor.select_asset("A")
+    assert any(call[:2] == ("history", "A") for call in calls)
+
+    # Blocked deletion goes through the public production_blocker API.
+    assert editor.delete_asset("A") is False
+    assert any(call[:2] == ("blocker", "A") for call in calls)
+    assert "cannot delete" in editor.error_label.text()
+
+    # Structured creation uses the public create_asset API.
+    editor.create_asset(asset_factory("NEW-1", order=30))
+    assert any(call[:2] == ("create", "NEW-1") for call in calls)
+    assert InventoryService(store).asset("NEW-1").order == 30
+
+    # Raw save uses the public replace_inventory API.
+    assets = list(InventoryService(store).assets())
+    updated = tuple(
+        replace(asset, prompt="Raw public API prompt.")
+        if asset.id == "A"
+        else asset
+        for asset in assets
+    )
+    workspace.raw_editor.text_edit.setPlainText(write_inventory(updated))
+    assert workspace.raw_editor.save() is True
+    assert any(call[0] == "replace" for call in calls)
+    assert InventoryService(store).asset("A").prompt == "Raw public API prompt."

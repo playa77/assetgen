@@ -159,27 +159,17 @@ def _unique_destination(
 
 
 def asset_has_production_history(store: ProjectStore, asset_id: str) -> bool:
-    """Return whether the asset has production history but no blocker reason.
+    """Return whether the asset has production history.
 
-    Uses the inventory service's production blocker rules so the UI label
-    follows core semantics.  Incoming-only references are a deletion/rename
-    restriction but not production history.
+    Uses the inventory service's public production-history check so the UI
+    label follows core semantics.  Incoming-only references are a
+    deletion/rename restriction but not production history.
     """
 
-    service = InventoryService(store)
     try:
-        config = store.load_config()
-        raw = store.paths.inventory.read_text(encoding="utf-8")
-        result = parse_inventory(raw, groups=config.groups)
-        assets = result.assets
-        blocker = service._production_blocker(asset_id, config, assets)
+        return InventoryService(store).has_production_history(asset_id)
     except Exception:
         return False
-    if blocker is None:
-        return False
-    if blocker.startswith("incoming reference"):
-        return False
-    return True
 
 
 class AssetTableModel(QAbstractTableModel):
@@ -1653,21 +1643,11 @@ class AssetEditor(QWidget):
         asset: AssetDefinition,
         *,
         expected_hash: str,
-        action: str,
     ) -> str:
-        assert self._store is not None and self._service is not None
-        before_assets = self._read_committed_assets()
-        if any(existing.id == asset.id for existing in before_assets):
-            raise ConflictError(f"asset ID {asset.id!r} already exists")
-        # Task 4 exposes per-asset mutations; creation reuses its transactional
-        # commit primitive so validation, history, events, and atomic writes are
-        # identical to every other inventory save.
-        return self._service._commit_inventory(
-            before_assets,
-            before_assets + (asset,),
-            expected_hash,
-            action=action,
-            payload={"asset_id": asset.id},
+        assert self._service is not None
+        return self._service.create_asset(
+            asset,
+            expected_hash=expected_hash,
             actor=self.actor,
         )
 
@@ -1683,9 +1663,7 @@ class AssetEditor(QWidget):
                 asset = self._build_asset_from_fields()
             if not isinstance(asset, AssetDefinition):
                 raise ValidationFailed("asset must be an AssetDefinition")
-            new_hash = self._commit_new_asset(
-                asset, expected_hash=expected, action="create_asset"
-            )
+            new_hash = self._commit_new_asset(asset, expected_hash=expected)
         except AssetGenError as exc:
             return self._handle_exception(exc, expected_hash=expected)
         return self._after_inventory_commit(
@@ -1734,9 +1712,7 @@ class AssetEditor(QWidget):
                 order=next_order,
                 output=output,
             )
-            new_hash = self._commit_new_asset(
-                copy, expected_hash=expected, action="duplicate_asset"
-            )
+            new_hash = self._commit_new_asset(copy, expected_hash=expected)
         except AssetGenError as exc:
             return self._handle_exception(exc, expected_hash=expected)
         return self._after_inventory_commit(
@@ -1790,9 +1766,7 @@ class AssetEditor(QWidget):
                 before_assets = self._read_committed_assets()
                 config = self._store.load_config()
                 assert self._service is not None
-                blocker = self._service._production_blocker(
-                    old.id, config, before_assets
-                )
+                blocker = self._service.production_blocker(old.id)
                 if blocker is not None:
                     raise ConflictError(
                         f"cannot rename asset {old.id!r}: it has {blocker}"
@@ -1875,13 +1849,9 @@ class AssetEditor(QWidget):
         if asset is None or target is None:
             self._set_error("Select an asset to delete.")
             return False
-        if self._store is not None and self._service is not None:
+        if self._service is not None:
             try:
-                config = self._store.load_config()
-                before_assets = self._read_committed_assets()
-                blocker = self._service._production_blocker(
-                    target, config, before_assets
-                )
+                blocker = self._service.production_blocker(target)
             except AssetGenError:
                 blocker = None
             if blocker is not None:
@@ -2031,7 +2001,6 @@ class AssetEditor(QWidget):
                 new_hash = self._commit_new_asset(
                     pending,
                     expected_hash=current_hash,
-                    action="resolve_conflict_create",
                 )
                 return self._after_inventory_commit(
                     new_hash,
@@ -2095,7 +2064,6 @@ class AssetEditor(QWidget):
                     new_hash = self._commit_new_asset(
                         pending_asset,
                         expected_hash=current_hash,
-                        action="resolve_conflict_create",
                     )
                 else:
                     new_hash = self._service.update_asset(  # type: ignore[union-attr]

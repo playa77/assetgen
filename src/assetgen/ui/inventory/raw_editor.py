@@ -633,49 +633,32 @@ class RawInventoryEditor(QWidget):
         result: InventoryParseResult,
         *,
         expected_hash: str,
-        action: str = "raw_save",
     ) -> bool:
         assert self._store is not None and self._service is not None
         canonical = write_inventory(result.assets)
         try:
             current_text = self._store.paths.inventory.read_text(encoding="utf-8")
-            current_result = self._parse_text(current_text)
-            if current_result.diagnostics:
-                raise ConflictError(
-                    "stored inventory is invalid: "
-                    + _format_diagnostics(current_result.diagnostics)
-                )
-            config = self._store.load_config()
-            before_ids = {asset.id for asset in current_result.assets}
-            after_ids = {asset.id for asset in result.assets}
-            for removed in sorted(before_ids - after_ids):
-                blocker = self._service._production_blocker(
-                    removed, config, current_result.assets
-                )
-                if blocker is not None:
-                    raise ConflictError(
-                        f"cannot remove asset {removed!r}: it has {blocker}"
-                    )
-            if (
-                canonical == current_text
-                and expected_hash == self._store.inventory_hash()
-            ):
-                self._base_text = canonical
-                self._base_hash = expected_hash
-                self.conflict_expected_hash = None
-                self.conflict_observed_hash = None
-                self.last_conflict_message = None
-                if self.text_edit.toPlainText() != canonical:
-                    self._set_text_silently(canonical)
-                    self.validate_text()
-                self._set_status("No changes to save.")
-                return True
-            new_hash = self._service._commit_inventory(
-                current_result.assets,
-                result.assets,
-                expected_hash,
-                action=action,
-                payload={},
+        except OSError as exc:
+            self._set_error(f"cannot read inventory {self._store.paths.inventory}: {exc}")
+            return False
+        if (
+            canonical == current_text
+            and expected_hash == self._store.inventory_hash()
+        ):
+            self._base_text = canonical
+            self._base_hash = expected_hash
+            self.conflict_expected_hash = None
+            self.conflict_observed_hash = None
+            self.last_conflict_message = None
+            if self.text_edit.toPlainText() != canonical:
+                self._set_text_silently(canonical)
+                self.validate_text()
+            self._set_status("No changes to save.")
+            return True
+        try:
+            new_hash = self._service.replace_inventory(
+                canonical,
+                expected_hash=expected_hash,
                 actor=self.actor,
             )
         except AssetGenError as exc:
@@ -717,7 +700,7 @@ class RawInventoryEditor(QWidget):
             )
             return False
         expected = expected_hash if expected_hash is not None else self._base_hash
-        return self._commit_parsed(result, expected_hash=expected, action="raw_save")
+        return self._commit_parsed(result, expected_hash=expected)
 
     save_inventory = save
 
@@ -740,6 +723,4 @@ class RawInventoryEditor(QWidget):
             if expected_hash is not None
             else (self._store.inventory_hash() if self._store is not None else "")
         )
-        return self._commit_parsed(
-            result, expected_hash=expected, action="resolve_conflict_raw"
-        )
+        return self._commit_parsed(result, expected_hash=expected)

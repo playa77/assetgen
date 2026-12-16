@@ -224,9 +224,22 @@ class InventoryService:
         config: ProjectConfig,
         assets: Sequence[AssetDefinition],
     ) -> str | None:
-        for other in assets:
-            if other.id != asset_id and asset_id in other.references:
-                return f"incoming reference from asset {other.id!r}"
+        return self._production_blocker_impl(
+            asset_id, config, assets, include_incoming=True
+        )
+
+    def _production_blocker_impl(
+        self,
+        asset_id: str,
+        config: ProjectConfig,
+        assets: Sequence[AssetDefinition],
+        *,
+        include_incoming: bool,
+    ) -> str | None:
+        if include_incoming:
+            for other in assets:
+                if other.id != asset_id and asset_id in other.references:
+                    return f"incoming reference from asset {other.id!r}"
         for set_id in self._set_ids():
             prompt_path = self.store.paths.prompt_file(set_id, asset_id)
             if prompt_path.exists():
@@ -249,6 +262,38 @@ class InventoryService:
                     return f"an approval in set {set_id!r}"
                 return f"set-specific state in set {set_id!r}"
         return None
+
+    def production_blocker(self, asset_id: str) -> str | None:
+        """Return why an asset cannot be renamed or deleted, or ``None``.
+
+        Public counterpart of the rename/delete production checks used by the
+        UI.  Incoming references, attempts, approvals, exports, working prompt
+        overrides, integration records, and set-specific state all block.
+        """
+
+        validated = validate_asset_id(asset_id)
+        config, _, _, assets = self._load_current()
+        if not any(asset.id == validated for asset in assets):
+            raise ValidationFailed(f"unknown asset {validated!r}")
+        return self._production_blocker(validated, config, assets)
+
+    def has_production_history(self, asset_id: str) -> bool:
+        """Return whether an asset has production history.
+
+        Incoming references are a rename/delete restriction only and do not
+        count as production history.
+        """
+
+        validated = validate_asset_id(asset_id)
+        config, _, _, assets = self._load_current()
+        if not any(asset.id == validated for asset in assets):
+            raise ValidationFailed(f"unknown asset {validated!r}")
+        return (
+            self._production_blocker_impl(
+                validated, config, assets, include_incoming=False
+            )
+            is not None
+        )
 
     def _drift_state_updates(
         self,
@@ -564,6 +609,74 @@ class InventoryService:
                 "changed_fields": list(drift.changed_fields),
                 "affects_approval": drift.affects_approval,
             },
+            actor=actor,
+        )
+
+    def create_asset(
+        self,
+        asset: AssetDefinition,
+        expected_hash: str,
+        *,
+        actor: str | None = None,
+    ) -> str:
+        """Append a new asset definition through the transactional commit path."""
+
+        self._require_writable()
+        if not isinstance(asset, AssetDefinition):
+            raise ValidationFailed("asset must be an AssetDefinition")
+        self._expect_inventory_hash(expected_hash)
+        config, _, _, before_assets = self._load_current()
+        if any(item.id == asset.id for item in before_assets):
+            raise ConflictError(f"asset ID {asset.id!r} already exists")
+        new_assets = before_assets + (asset,)
+        self._validate_assets(new_assets, config)
+        return self._commit_inventory(
+            before_assets,
+            new_assets,
+            expected_hash,
+            action="create_asset",
+            payload={"asset_id": asset.id},
+            actor=actor,
+        )
+
+    def replace_inventory(
+        self,
+        text: str,
+        expected_hash: str,
+        *,
+        actor: str | None = None,
+    ) -> str:
+        """Validate and commit a complete inventory text replacement.
+
+        The previous canonical text is retained in history, canonical output is
+        written atomically, drift/state updates and an event are recorded, and
+        rollback applies on any failure.  Assets with production blockers may
+        not be removed by the replacement.
+        """
+
+        self._require_writable()
+        if not isinstance(text, str):
+            raise ValidationFailed("inventory text must be a string")
+        self._expect_inventory_hash(expected_hash)
+        config, _, _, before_assets = self._load_current()
+        result = parse_inventory(text, groups=config.groups)
+        if result.diagnostics:
+            raise ValidationFailed(_format_diagnostics(result.diagnostics))
+        after_assets = result.assets
+        before_ids = {asset.id for asset in before_assets}
+        after_ids = {asset.id for asset in after_assets}
+        for removed_id in sorted(before_ids - after_ids):
+            blocker = self._production_blocker(removed_id, config, before_assets)
+            if blocker is not None:
+                raise ConflictError(
+                    f"cannot remove asset {removed_id!r}: it has {blocker}"
+                )
+        return self._commit_inventory(
+            before_assets,
+            after_assets,
+            expected_hash,
+            action="raw_save",
+            payload={},
             actor=actor,
         )
 

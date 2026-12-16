@@ -399,3 +399,64 @@ def test_template_rename_delete_and_invalid_inventory_listing(
     ) is None
     assert picker.error_label.text()
     assert not (tmp_path / "BrokenInventoryProject.assetgen").exists()
+
+
+def test_template_rename_rejects_outside_paths_and_invalid_directories(
+    qapp, make_store, asset_factory, tmp_path
+):
+    from assetgen.ui.inventory import TemplateEntry
+
+    store = make_store((asset_factory("A", order=10),))
+    templates_dir = tmp_path / "templates"
+    picker, template_root = _prepare_template(store, templates_dir, "Portable")
+    assert template_root is not None
+
+    # A valid rename still works.
+    renamed = picker.rename_template("Portable", "Renamed")
+    assert renamed is not None
+    assert renamed.is_dir()
+    assert not template_root.exists()
+    assert [entry.name for entry in picker.templates()] == ["Renamed"]
+
+    # A template-shaped directory outside the configured templates directory
+    # must never be moved into it or have template.json written into it.
+    outside = tmp_path / "outside.assetgen-template"
+    outside.mkdir()
+    for filename in ("template.json", "project.json", "inventory.txt"):
+        (outside / filename).write_bytes((renamed / filename).read_bytes())
+    (outside / "template.json").write_text(
+        '{"format_version": 1, "name": "Outside"}', encoding="utf-8"
+    )
+    before = {path.name: path.read_bytes() for path in outside.iterdir()}
+    assert picker.rename_template(outside, "Moved Outside") is None
+    assert picker.error_label.text()
+    assert outside.is_dir()
+    assert {path.name: path.read_bytes() for path in outside.iterdir()} == before
+    assert not (templates_dir / "moved-outside.assetgen-template").exists()
+
+    assert picker.rename_template(str(outside), "Moved Outside") is None
+    synthetic = TemplateEntry(
+        path=outside,
+        name="Outside",
+        manifest=None,
+        valid=True,
+    )
+    assert picker.rename_template(synthetic, "Moved Outside") is None
+    assert outside.is_dir()
+    assert not (templates_dir / "moved-outside.assetgen-template").exists()
+    assert picker.delete_template(outside, confirmed=True) is False
+    assert outside.is_dir()
+
+    # An invalid template directory inside the templates directory is not
+    # renamed or overwritten; it is listed invalid and left untouched.
+    invalid = templates_dir / "broken-copy.assetgen-template"
+    invalid.mkdir()
+    (invalid / "template.json").write_text(
+        '{"format_version": 1, "name": "Broken"}', encoding="utf-8"
+    )
+    invalid_before = (invalid / "template.json").read_bytes()
+    assert picker.rename_template(invalid, "Fixed Broken") is None
+    assert picker.error_label.text()
+    assert invalid.is_dir()
+    assert (invalid / "template.json").read_bytes() == invalid_before
+    assert not (templates_dir / "fixed-broken.assetgen-template").exists()

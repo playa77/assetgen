@@ -350,6 +350,84 @@ class TemplatePicker(QWidget):
     def templates(self) -> tuple[TemplateEntry, ...]:
         return self._entries
 
+    def _contained_template_path(self, path: Path) -> bool:
+        candidate = Path(path).expanduser()
+        if candidate.is_symlink() or not candidate.is_dir():
+            return False
+        if not candidate.name.endswith(TEMPLATE_SUFFIX):
+            return False
+        try:
+            root = self._templates_dir.expanduser().resolve()
+            resolved = candidate.resolve()
+        except OSError:
+            return False
+        return resolved.parent == root and resolved != root
+
+    def _describe_template(self, child: Path) -> TemplateEntry:
+        if child.is_symlink() or not child.is_dir():
+            return TemplateEntry(
+                path=child,
+                name=child.name,
+                manifest=None,
+                valid=False,
+                error="template is not a directory",
+            )
+        manifest_path = child / TEMPLATE_MANIFEST_FILENAME
+        if not manifest_path.is_file():
+            return TemplateEntry(
+                path=child,
+                name=child.name,
+                manifest=None,
+                valid=False,
+                error="template.json is missing",
+            )
+        try:
+            child_entries = sorted(path.name for path in child.iterdir())
+            if set(child_entries) != set(TEMPLATE_FILES):
+                missing = sorted(set(TEMPLATE_FILES) - set(child_entries))
+                extra = sorted(set(child_entries) - set(TEMPLATE_FILES))
+                details: list[str] = []
+                if missing:
+                    details.append("missing " + ", ".join(missing))
+                if extra:
+                    details.append("unexpected " + ", ".join(extra))
+                raise ValueError(
+                    "template directory must contain only template.json, "
+                    "project.json, and inventory.txt: " + "; ".join(details)
+                )
+            raw = read_json(manifest_path)
+            if not isinstance(raw, dict):
+                raise ValueError("template.json must contain a JSON object")
+            manifest = TemplateManifest.from_dict(raw)
+            project_raw = read_json(child / TEMPLATE_PROJECT_FILENAME)
+            if not isinstance(project_raw, dict):
+                raise ValueError("template project.json must contain a JSON object")
+            project_config = ProjectConfig.from_dict(project_raw)
+            inventory_text = (child / TEMPLATE_INVENTORY_FILENAME).read_text(
+                encoding="utf-8"
+            )
+            result = parse_inventory(inventory_text, groups=project_config.groups)
+            if result.diagnostics:
+                first = result.diagnostics[0]
+                raise ValueError(
+                    f"template inventory is invalid at line {first.line}: "
+                    f"[{first.code}] {first.message}"
+                )
+        except Exception as exc:
+            return TemplateEntry(
+                path=child,
+                name=child.name,
+                manifest=None,
+                valid=False,
+                error=str(exc),
+            )
+        return TemplateEntry(
+            path=child,
+            name=manifest.name,
+            manifest=manifest,
+            valid=True,
+        )
+
     def _scan(self) -> tuple[TemplateEntry, ...]:
         directory = self._templates_dir
         if not directory.is_dir():
@@ -365,69 +443,7 @@ class TemplatePicker(QWidget):
                 continue
             if not child.name.endswith(TEMPLATE_SUFFIX):
                 continue
-            manifest_path = child / TEMPLATE_MANIFEST_FILENAME
-            if not manifest_path.is_file():
-                entries.append(
-                    TemplateEntry(
-                        path=child,
-                        name=child.name,
-                        manifest=None,
-                        valid=False,
-                        error="template.json is missing",
-                    )
-                )
-                continue
-            try:
-                child_entries = sorted(path.name for path in child.iterdir())
-                if set(child_entries) != set(TEMPLATE_FILES):
-                    missing = sorted(set(TEMPLATE_FILES) - set(child_entries))
-                    extra = sorted(set(child_entries) - set(TEMPLATE_FILES))
-                    details: list[str] = []
-                    if missing:
-                        details.append("missing " + ", ".join(missing))
-                    if extra:
-                        details.append("unexpected " + ", ".join(extra))
-                    raise ValueError(
-                        "template directory must contain only template.json, "
-                        "project.json, and inventory.txt: " + "; ".join(details)
-                    )
-                raw = read_json(manifest_path)
-                if not isinstance(raw, dict):
-                    raise ValueError("template.json must contain a JSON object")
-                manifest = TemplateManifest.from_dict(raw)
-                project_raw = read_json(child / TEMPLATE_PROJECT_FILENAME)
-                if not isinstance(project_raw, dict):
-                    raise ValueError("template project.json must contain a JSON object")
-                project_config = ProjectConfig.from_dict(project_raw)
-                inventory_text = (child / TEMPLATE_INVENTORY_FILENAME).read_text(
-                    encoding="utf-8"
-                )
-                result = parse_inventory(inventory_text, groups=project_config.groups)
-                if result.diagnostics:
-                    first = result.diagnostics[0]
-                    raise ValueError(
-                        f"template inventory is invalid at line {first.line}: "
-                        f"[{first.code}] {first.message}"
-                    )
-            except Exception as exc:
-                entries.append(
-                    TemplateEntry(
-                        path=child,
-                        name=child.name,
-                        manifest=None,
-                        valid=False,
-                        error=str(exc),
-                    )
-                )
-                continue
-            entries.append(
-                TemplateEntry(
-                    path=child,
-                    name=manifest.name,
-                    manifest=manifest,
-                    valid=True,
-                )
-            )
+            entries.append(self._describe_template(child))
         return tuple(entries)
 
     def refresh(self) -> tuple[TemplateEntry, ...]:
@@ -680,20 +696,26 @@ class TemplatePicker(QWidget):
         entry = self._find_entry(reference)
         if entry is not None:
             return entry
-        path = Path(reference).expanduser() if isinstance(reference, (str, Path)) else None
-        if path is not None and path.is_dir():
-            try:
-                if path.resolve() == path or path.parent.resolve() == self._templates_dir.resolve():
-                    pass
-            except OSError:
-                pass
-            return TemplateEntry(
-                path=path,
-                name=path.name.removesuffix(TEMPLATE_SUFFIX),
-                manifest=None,
-                valid=True,
-            )
-        return None
+        if not isinstance(reference, (str, Path)):
+            return None
+        candidate = Path(reference).expanduser()
+        if not candidate.is_absolute() and len(candidate.parts) == 1:
+            candidate = self._templates_dir / candidate
+        if not self._contained_template_path(candidate):
+            return None
+        return self._describe_template(candidate)
+
+    def _lookup_failure_message(
+        self, reference: TemplateEntry | str | Path | None, action: str
+    ) -> str:
+        if isinstance(reference, (str, Path)):
+            candidate = Path(reference).expanduser()
+            if candidate.exists() and not self._contained_template_path(candidate):
+                return (
+                    "template is outside the configured templates directory "
+                    "or not a valid template directory"
+                )
+        return f"Select a template to {action}."
 
     def rename_template(
         self,
@@ -706,7 +728,18 @@ class TemplatePicker(QWidget):
             return None
         entry = self._selected_or_find_entry(reference)
         if entry is None:
-            self._set_error("Select a template to rename.")
+            self._set_error(self._lookup_failure_message(reference, "rename"))
+            return None
+        if not self._contained_template_path(entry.path):
+            self._set_error(
+                "template is outside the configured templates directory"
+            )
+            return None
+        entry = self._describe_template(entry.path)
+        if not entry.valid:
+            self._set_error(
+                f"invalid template: {entry.error or 'unknown error'}"
+            )
             return None
         candidate_name = (
             new_name if new_name is not None else self.template_name_input.text().strip()
@@ -766,14 +799,12 @@ class TemplatePicker(QWidget):
             return False
         entry = self._selected_or_find_entry(reference)
         if entry is None:
-            self._set_error("Select a template to delete.")
+            self._set_error(self._lookup_failure_message(reference, "delete"))
             return False
-        try:
-            if entry.path.parent.resolve() != self._templates_dir.resolve():
-                self._set_error("template is outside the configured templates directory")
-                return False
-        except OSError as exc:
-            self._set_error(str(exc))
+        if not self._contained_template_path(entry.path):
+            self._set_error(
+                "template is outside the configured templates directory"
+            )
             return False
         message = (
             f"Delete template {entry.name!r}?\n\n"

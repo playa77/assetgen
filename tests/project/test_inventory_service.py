@@ -674,3 +674,139 @@ def test_delete_group_rolls_back_config_when_inventory_write_fails(store, monkey
     assert store.paths.inventory.read_bytes() == inventory_before
     assert sorted(path.name for path in store.paths.inventory_history.iterdir()) == history_before
     assert store.paths.events.read_bytes() == events_before
+
+
+def test_public_create_asset_and_replace_inventory_commit_semantics(store):
+    service = InventoryService(store)
+    original_hash = store.inventory_hash()
+    original_text = store.paths.inventory.read_text(encoding="utf-8")
+    new_asset = make_asset("NEW-1", order=40, prompt="Created prompt.")
+
+    created_hash = service.create_asset(new_asset, expected_hash=original_hash)
+    assert created_hash == store.inventory_hash() != original_hash
+    assert service.asset("NEW-1") == new_asset
+    revisions = service.history()
+    assert len(revisions) == 1
+    assert revisions[0].text == original_text
+    events = store.events.read()
+    assert events[-1].type == "inventory.updated"
+    assert events[-1].payload["action"] == "create_asset"
+    assert events[-1].payload["asset_id"] == "NEW-1"
+    assert events[-1].payload["new_hash"] == created_hash
+
+    # Duplicate IDs and stale hashes conflict without writing.
+    before_inventory = store.paths.inventory.read_bytes()
+    before_history = [revision.revision_id for revision in service.history()]
+    before_events = len(store.events.read())
+    with pytest.raises(ConflictError):
+        service.create_asset(
+            make_asset("NEW-1", order=50), expected_hash=store.inventory_hash()
+        )
+    assert store.paths.inventory.read_bytes() == before_inventory
+    assert [revision.revision_id for revision in service.history()] == before_history
+    assert len(store.events.read()) == before_events
+
+    stale = store.inventory_hash()
+    service.create_asset(make_asset("NEW-2", order=50), expected_hash=stale)
+    before_inventory = store.paths.inventory.read_bytes()
+    before_history = [revision.revision_id for revision in service.history()]
+    before_events = len(store.events.read())
+    with pytest.raises(ConflictError):
+        service.create_asset(
+            make_asset("NEW-3", order=60), expected_hash=stale
+        )
+    assert store.paths.inventory.read_bytes() == before_inventory
+    assert [revision.revision_id for revision in service.history()] == before_history
+    assert len(store.events.read()) == before_events
+
+    # replace_inventory canonicalizes, records history/event, and preserves
+    # atomic rollback/validation/conflict/deletion-restriction semantics.
+    assets = list(service.assets())
+    updated = tuple(
+        replace(asset, prompt="Replaced prompt.") if asset.id == "NEW-1" else asset
+        for asset in assets
+    )
+    replacement_text = write_inventory(updated)
+    before_replace_text = store.paths.inventory.read_text(encoding="utf-8")
+    replaced_hash = service.replace_inventory(
+        replacement_text,
+        expected_hash=store.inventory_hash(),
+        actor="Tester",
+    )
+    assert replaced_hash == store.inventory_hash()
+    assert service.asset("NEW-1").prompt == "Replaced prompt."
+    assert store.paths.inventory.read_text(encoding="utf-8") == replacement_text
+    revisions = service.history()
+    assert revisions[0].text == before_replace_text
+    event = store.events.read()[-1]
+    assert event.payload["action"] == "raw_save"
+    assert event.actor == "Tester"
+    assert event.payload["new_hash"] == replaced_hash
+
+    before_inventory = store.paths.inventory.read_bytes()
+    before_history = [revision.revision_id for revision in service.history()]
+    before_events = len(store.events.read())
+    with pytest.raises(ValidationFailed):
+        service.replace_inventory(
+            "# AssetGen Inventory 1\n\n## Asset BAD\nTitle: x\n",
+            expected_hash=store.inventory_hash(),
+        )
+    assert store.paths.inventory.read_bytes() == before_inventory
+    assert [revision.revision_id for revision in service.history()] == before_history
+    assert len(store.events.read()) == before_events
+
+    # Removing an asset with production history (attempts) is refused.
+    store.paths.asset_attempts_dir("original", "BG-1").mkdir(
+        parents=True, exist_ok=True
+    )
+    without_blocked = write_inventory(
+        tuple(asset for asset in service.assets() if asset.id != "BG-1")
+    )
+    with pytest.raises(ConflictError) as excinfo:
+        service.replace_inventory(
+            without_blocked, expected_hash=store.inventory_hash()
+        )
+    assert "cannot remove asset 'BG-1'" in str(excinfo.value)
+    assert store.paths.inventory.read_bytes() == before_inventory
+    assert [revision.revision_id for revision in service.history()] == before_history
+    assert len(store.events.read()) == before_events
+
+    stale = store.inventory_hash()
+    service.create_asset(make_asset("NEW-4", order=70), expected_hash=stale)
+    before_inventory = store.paths.inventory.read_bytes()
+    before_history = [revision.revision_id for revision in service.history()]
+    before_events = len(store.events.read())
+    with pytest.raises(ConflictError):
+        service.replace_inventory(
+            replacement_text, expected_hash=stale
+        )
+    assert store.paths.inventory.read_bytes() == before_inventory
+    assert [revision.revision_id for revision in service.history()] == before_history
+    assert len(store.events.read()) == before_events
+
+
+def test_public_production_blocker_and_has_production_history(store):
+    service = InventoryService(store)
+    assert service.production_blocker("BG-1") is None
+    assert service.has_production_history("BG-1") is False
+
+    blocker = service.production_blocker("REF-PC")
+    assert blocker is not None
+    assert "incoming reference" in blocker
+    # An incoming reference blocks rename/delete but is not production history.
+    assert service.has_production_history("REF-PC") is False
+
+    store.save_state("original", approval_state())
+    assert service.has_production_history("REF-PC") is True
+
+    attempts_dir = store.paths.asset_attempts_dir("original", "BG-1")
+    attempts_dir.mkdir(parents=True, exist_ok=True)
+    blocker = service.production_blocker("BG-1")
+    assert blocker is not None
+    assert "attempts in set 'original'" in blocker
+    assert service.has_production_history("BG-1") is True
+
+    with pytest.raises(ValidationFailed):
+        service.production_blocker("UNKNOWN")
+    with pytest.raises(ValidationFailed):
+        service.has_production_history("UNKNOWN")
