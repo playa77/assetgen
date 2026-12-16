@@ -567,6 +567,61 @@ def test_real_job_controller_executes_and_verifies_import_in_background(
         wizard.close()
 
 
+def test_workspace_import_wizard_cancel_close_and_reopen_visible_and_usable(
+    qapp,
+    tmp_path,
+    make_store,
+    make_settings,
+):
+    source = tmp_path / "source"
+    info = build_current_checkout(source)
+    destination = tmp_path / "ReopenImport.assetgen"
+    workspace = ProjectWorkspace(
+        store=make_store(),
+        settings=make_settings(),
+        source_chooser=lambda: source,
+        document_chooser=lambda: info["document_path"],
+        destination_chooser=lambda: destination,
+    )
+    workspace.show()
+    qapp.processEvents()
+    try:
+        first = workspace.open_import_wizard()
+        assert first is not None
+        assert first is workspace.import_wizard
+        assert first.isVisible()
+
+        first.cancel_button.click()
+        qapp.processEvents()
+        assert not first.isVisible()
+        assert workspace.import_wizard is None
+
+        second = workspace.open_import_wizard()
+        assert second is not None
+        assert second is not first
+        assert second is workspace.import_wizard
+        assert second.isVisible()
+        second.browse_source_button.click()
+        second.browse_document_button.click()
+        second.browse_destination_button.click()
+        second.analyze_button.click()
+        qapp.processEvents()
+        assert second.current_plan is not None
+
+        second.hide()
+        qapp.processEvents()
+        assert not second.isVisible()
+        third = workspace.open_import_wizard()
+        assert third is second
+        assert third.isVisible()
+
+        third.close()
+        qapp.processEvents()
+        assert workspace.import_wizard is None
+    finally:
+        workspace.close()
+
+
 def test_project_workspace_orchestrates_import_wizard(
     qapp,
     tmp_path,

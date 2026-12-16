@@ -724,6 +724,53 @@ def test_read_only_gate_disables_mutating_sync_controls(
     dialog.close()
 
 
+def test_workspace_sync_dialog_cancel_close_and_reopen_visible_and_usable(
+    qapp, make_store, make_settings, make_target
+):
+    store = make_store()
+    settings = make_settings()
+    target = make_target()
+    workspace = ProjectWorkspace(store=store, settings=settings)
+    workspace.show()
+    qapp.processEvents()
+    try:
+        first = workspace.open_sync_dialog()
+        assert first is not None
+        assert first is workspace.sync_dialog
+        assert first.isVisible()
+
+        # Cancel closes the dialog; the stale reference must not return a
+        # hidden no-op on the next open.
+        first.cancel_button.click()
+        qapp.processEvents()
+        assert not first.isVisible()
+        assert workspace.sync_dialog is None
+
+        second = workspace.open_sync_dialog()
+        assert second is not None
+        assert second is not first
+        assert second is workspace.sync_dialog
+        assert second.isVisible()
+        assert second.connect_target(target) is not None
+        assert second.preview_sync() is not None
+        assert second.current_plan is not None
+
+        # A hidden but un-finished dialog is shown/re-raised instead of
+        # returning an invisible no-op.
+        second.hide()
+        qapp.processEvents()
+        assert not second.isVisible()
+        third = workspace.open_sync_dialog()
+        assert third is second
+        assert third.isVisible()
+
+        third.close()
+        qapp.processEvents()
+        assert workspace.sync_dialog is None
+    finally:
+        workspace.close()
+
+
 def test_real_job_controller_applies_and_verifies_in_background(
     qapp,
     make_store,

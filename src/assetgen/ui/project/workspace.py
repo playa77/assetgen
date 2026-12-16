@@ -306,7 +306,15 @@ class ProjectWorkspace(QWidget):
             )
             return None
         if self.sync_dialog is not None:
-            return self.sync_dialog
+            existing = self.sync_dialog
+            try:
+                if not existing.isVisible():
+                    existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return existing
+            except RuntimeError:
+                self.sync_dialog = None
         dialog = SyncDialog(
             self._store,
             self.settings,
@@ -319,16 +327,31 @@ class ProjectWorkspace(QWidget):
         )
         dialog.sync_completed.connect(self._on_sync_completed)
         dialog.sync_failed.connect(self._on_sync_failed)
+        dialog.finished.connect(
+            lambda _result=0, created=dialog: self._clear_sync_dialog(created)
+        )
         self.sync_dialog = dialog
         dialog.show()
         return dialog
+
+    def _clear_sync_dialog(self, dialog: SyncDialog) -> None:
+        if self.sync_dialog is dialog:
+            self.sync_dialog = None
 
     def open_import_wizard(self) -> ExitWoundImportWizard | None:
         if self._store is None:
             self._report_error("Open a project before importing a checkout.")
             return None
         if self.import_wizard is not None:
-            return self.import_wizard
+            existing = self.import_wizard
+            try:
+                if not existing.isVisible():
+                    existing.show()
+                existing.raise_()
+                existing.activateWindow()
+                return existing
+            except RuntimeError:
+                self.import_wizard = None
         wizard = ExitWoundImportWizard(
             self,
             job_controller=self._jobs,
@@ -339,9 +362,16 @@ class ProjectWorkspace(QWidget):
         )
         wizard.import_completed.connect(self._on_import_completed)
         wizard.import_failed.connect(self._on_import_failed)
+        wizard.finished.connect(
+            lambda _result=0, created=wizard: self._clear_import_wizard(created)
+        )
         self.import_wizard = wizard
         wizard.show()
         return wizard
+
+    def _clear_import_wizard(self, wizard: ExitWoundImportWizard) -> None:
+        if self.import_wizard is wizard:
+            self.import_wizard = None
 
     def _on_sync_completed(self, report: object) -> None:
         if isinstance(report, SyncReport):
