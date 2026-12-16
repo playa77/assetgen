@@ -122,9 +122,17 @@ def _validate_command(path: Path) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="assetgen",
-        description="AssetGen command-line interface.",
+        description="AssetGen command-line interface and desktop shell launcher.",
     )
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument(
+        "--smoke-test",
+        action="store_true",
+        help=(
+            "Create the desktop shell with isolated temporary settings, "
+            "process events, and exit 0 without opening a project."
+        ),
+    )
+    subparsers = parser.add_subparsers(dest="command")
     validate_parser = subparsers.add_parser(
         "validate",
         help="Validate an inventory file or project directory.",
@@ -135,6 +143,10 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="Project directory or inventory file to validate.",
     )
+    subparsers.add_parser(
+        "gui",
+        help="Launch the AssetGen desktop shell.",
+    )
     return parser
 
 
@@ -143,5 +155,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "validate":
         return _validate_command(args.path)
+    if argv is None:
+        display_argv = list(sys.argv)
+    else:
+        display_argv = ["assetgen", *argv]
+    # Import Qt lazily so core CLI validation remains Qt-independent.
+    from assetgen.ui.application import launch_gui, run_smoke_test
+
+    if args.smoke_test:
+        return run_smoke_test(display_argv)
+    if args.command == "gui" or args.command is None:
+        return launch_gui(display_argv)
     parser.error(f"unknown command {args.command!r}")
     return 2
