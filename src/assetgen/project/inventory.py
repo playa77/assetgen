@@ -149,6 +149,24 @@ class InventoryService:
         result = parse_inventory(text, groups=config.groups)
         return result.assets, result.diagnostics
 
+    def _load_current_lenient(
+        self,
+    ) -> tuple[ProjectConfig, bytes, str, tuple[AssetDefinition, ...], tuple[Any, ...]]:
+        """Read the stored inventory even when it currently has diagnostics.
+
+        This is only used by explicit whole-text recovery (raw save): the new
+        text is still validated strictly before committing.
+        """
+
+        config = self.store.load_config()
+        raw = self._read_inventory_bytes()
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("utf-8", errors="replace")
+        assets, diagnostics = self._parse_text(text, config)
+        return config, raw, text, assets, diagnostics
+
     def _load_current(
         self,
     ) -> tuple[ProjectConfig, bytes, str, tuple[AssetDefinition, ...]]:
@@ -227,6 +245,39 @@ class InventoryService:
         return self._production_blocker_impl(
             asset_id, config, assets, include_incoming=True
         )
+
+    def _production_blocker_without_inventory(
+        self,
+        asset_id: str,
+        assets: Sequence[AssetDefinition],
+    ) -> str | None:
+        """Return production blockers for an asset missing from a damaged parse."""
+
+        for other in assets:
+            if other.id != asset_id and asset_id in other.references:
+                return f"incoming reference from asset {other.id!r}"
+        for set_id in self._set_ids():
+            prompt_path = self.store.paths.prompt_file(set_id, asset_id)
+            if prompt_path.exists():
+                return f"a working prompt override in set {set_id!r}"
+            attempts_dir = self.store.paths.asset_attempts_dir(set_id, asset_id)
+            if attempts_dir.exists():
+                return f"attempts in set {set_id!r}"
+            for suffix in (".png", ".webp"):
+                export_path = self.store.paths.export_file(set_id, asset_id, suffix)
+                if export_path.exists():
+                    return f"an export in set {set_id!r}"
+            integration_path = self.store.paths.integration_file(set_id)
+            if integration_path.is_file():
+                record = read_json(integration_path)
+                if _json_mentions_asset(record, asset_id):
+                    return f"an integration record in set {set_id!r}"
+            state = self.store.load_state(set_id)
+            if asset_id in state.assets:
+                if state.assets[asset_id].is_approved:
+                    return f"an approval in set {set_id!r}"
+                return f"set-specific state in set {set_id!r}"
+        return None
 
     def _production_blocker_impl(
         self,
@@ -475,10 +526,10 @@ class InventoryService:
         previous_bytes = self._read_inventory_bytes()
         try:
             previous_text = previous_bytes.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise IntegrityError(
-                f"inventory {self.store.paths.inventory} is not valid UTF-8: {exc}"
-            ) from exc
+        except UnicodeDecodeError:
+            # Explicit whole-text replacement is the recovery path for an
+            # externally damaged inventory; retain a lossy history copy.
+            previous_text = previous_bytes.decode("utf-8", errors="replace")
         if hashlib.sha256(previous_bytes).hexdigest() != current_hash:
             raise ConflictError("inventory changed while it was being read")
 
@@ -658,19 +709,64 @@ class InventoryService:
         if not isinstance(text, str):
             raise ValidationFailed("inventory text must be a string")
         self._expect_inventory_hash(expected_hash)
-        config, _, _, before_assets = self._load_current()
+        config, raw_before, previous_text, before_assets, previous_diagnostics = (
+            self._load_current_lenient()
+        )
+        raw = raw_before
+        if previous_diagnostics:
+            # An externally damaged inventory can still be repaired by an
+            # explicitly valid replacement, but never silently drop any asset
+            # that retains production history or is referenced elsewhere.
+            import re as _re
+
+            heading_ids = set(
+                _re.findall(r"(?m)^## Asset ([A-Za-z0-9][A-Za-z0-9._-]*)\s*$", previous_text)
+            )
+            parsed_before = {asset.id for asset in before_assets}
+            result_preview = parse_inventory(text, groups=config.groups)
+            after_ids_preview = {asset.id for asset in result_preview.assets}
+            for removed_id in sorted(
+                (heading_ids | parsed_before) - after_ids_preview
+            ):
+                existing = next(
+                    (asset for asset in before_assets if asset.id == removed_id),
+                    None,
+                )
+                if existing is not None:
+                    blocker = self._production_blocker(
+                        removed_id, config, before_assets
+                    )
+                else:
+                    blocker = self._production_blocker_without_inventory(
+                        removed_id, before_assets
+                    )
+                if blocker is not None:
+                    raise ConflictError(
+                        f"cannot remove asset {removed_id!r}: it has {blocker}"
+                    )
         result = parse_inventory(text, groups=config.groups)
         if result.diagnostics:
             raise ValidationFailed(_format_diagnostics(result.diagnostics))
         after_assets = result.assets
         before_ids = {asset.id for asset in before_assets}
+        if previous_diagnostics:
+            import re as _re
+
+            before_ids |= set(
+                _re.findall(r"(?m)^## Asset ([A-Za-z0-9][A-Za-z0-9._-]*)\s*$", previous_text)
+            )
         after_ids = {asset.id for asset in after_assets}
         for removed_id in sorted(before_ids - after_ids):
             blocker = self._production_blocker(removed_id, config, before_assets)
+            if blocker is None:
+                blocker = self._production_blocker_without_inventory(
+                    removed_id, before_assets
+                )
             if blocker is not None:
                 raise ConflictError(
                     f"cannot remove asset {removed_id!r}: it has {blocker}"
                 )
+        del raw
         return self._commit_inventory(
             before_assets,
             after_assets,

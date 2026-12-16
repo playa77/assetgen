@@ -130,6 +130,45 @@ def test_raw_validation_line_diagnostics_highlights_and_refuses_save(
     assert workspace.dependencies.selected_asset_id == "A"
 
 
+def test_raw_editor_repairs_externally_corrupt_inventory_and_saves_canonical(
+    qapp, make_store, asset_factory
+):
+    store = make_store(
+        (
+            asset_factory("A", order=10, prompt="Alpha prompt."),
+            asset_factory("B", order=20, prompt="Beta prompt."),
+        )
+    )
+    canonical = _canonical(store)
+    corrupt = canonical.replace("Generate: yes", "Generate: maybe", 1).replace(
+        "Title: A title", "Bogus: unexpected\nTitle: A title", 1
+    )
+    assert corrupt != canonical
+    store.paths.inventory.write_text(corrupt, encoding="utf-8")
+    corrupt_hash = store.inventory_hash()
+
+    raw = RawInventoryEditor(store)
+    assert raw.text_edit.toPlainText() == corrupt
+    initial_codes = {diagnostic.code for diagnostic in raw.diagnostics()}
+    assert "invalid_generate" in initial_codes
+    assert "unknown_field" in initial_codes
+    assert raw.diagnostics_table.rowCount() == len(raw.diagnostics())
+    # Saving the still-invalid damaged text is refused without writing.
+    assert raw.save() is False
+    assert store.inventory_hash() == corrupt_hash
+    assert _history_names(store) == []
+    assert store.events.read() == ()
+
+    raw.text_edit.setPlainText(canonical)
+    assert raw.validate_text().diagnostics == ()
+    assert raw.save() is True
+    assert _canonical(store) == canonical
+    assert store.inventory_hash() != corrupt_hash
+    assert _history_names(store)
+    assert store.events.read()[-1].payload["action"] == "raw_save"
+    raw.close()
+
+
 def test_raw_canonical_export_and_copyable_format_help(
     qapp, make_store, asset_factory, tmp_path
 ):

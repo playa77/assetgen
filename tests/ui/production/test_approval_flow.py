@@ -304,6 +304,73 @@ def test_controller_approval_primary_only_warnings_earlier_attempt_and_history(
     assert service.current_approval("original", "A").attempt_number == 1
 
 
+def test_controller_revoke_confirmation_cancel_commit_read_only_and_refresh(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("A", title="Alpha", order=10),))
+    add_attempt(store, "A", number=1)
+    approval = approve_asset(store, "A", 1)
+    export_path = store.root / approval.export_path
+    export_bytes = export_path.read_bytes()
+    responses: list[bool] = []
+    prompts: list[str] = []
+    workspace = ProductionWorkspace(store=store)
+    workspace.show()
+    qapp.processEvents()
+    assert workspace.select_asset("A") is True
+    controller = ProductionController(
+        store,
+        FakeProvider(),
+        workspace=workspace,
+        confirm=lambda message: (prompts.append(message), responses.pop(0))[1],
+    )
+    qapp.processEvents()
+    assert controller.last_revoke_confirmation_text is None
+    assert workspace.details.revoke_button.isEnabled()
+
+    # Cancel: explicit confirmation, no change, status honest.
+    responses.append(False)
+    workspace.details.revoke_button.click()
+    qapp.processEvents()
+    assert prompts and "attempt 1" in prompts[-1]
+    assert "A" in prompts[-1]
+    assert controller.last_revoke_confirmation_text == prompts[-1]
+    assert ApprovalService(store).current_approval("original", "A") is not None
+    assert "cancelled" in (controller.status_text or "").lower()
+    assert export_path.read_bytes() == export_bytes
+
+    # Read-only refuses programmatic revocation.
+    workspace.mutation_gate.set_read_only(True, "Another window holds the lock")
+    qapp.processEvents()
+    assert workspace.details.revoke_button.isEnabled() is False
+    assert controller.request_revoke("A") is False
+    assert "read-only" in (controller.last_error or "").lower()
+    assert ApprovalService(store).current_approval("original", "A") is not None
+    workspace.mutation_gate.set_read_only(False)
+    qapp.processEvents()
+    assert workspace.details.revoke_button.isEnabled()
+
+    # Confirm commits revocation, refreshes details, and retains files.
+    revoked_signals: list[tuple] = []
+    controller.approval_revoked.connect(
+        lambda set_id, asset_id, revoked: revoked_signals.append(
+            (set_id, asset_id, revoked)
+        )
+    )
+    responses.append(True)
+    workspace.details.revoke_button.click()
+    qapp.processEvents()
+    assert ApprovalService(store).current_approval("original", "A") is None
+    assert not store.load_state("original").asset_state("A").is_approved
+    assert export_path.read_bytes() == export_bytes
+    assert revoked_signals and revoked_signals[-1][0:2] == ("original", "A")
+    assert controller.last_approval is not None
+    assert "revoked" in (controller.status_text or "").lower()
+    assert "Pending" in workspace.details.status_label.text()
+    assert workspace.details.revoke_button.isEnabled() is False
+    workspace.close()
+
+
 def test_earlier_attempt_comparison_offer_and_approval_warning_ack_records(
     qapp, make_store, asset_factory, add_attempt, approve_asset
 ):

@@ -946,6 +946,39 @@ class ExitWoundSynchronizer:
         bundle = self._prepare(validated_set, link, mirror_incomplete)
         return bundle.plan
 
+    def plan_details(self, plan: SyncPlan) -> dict[str, Any]:
+        """Return Exit Wound-specific preview details for a computed plan."""
+
+        if not isinstance(plan, SyncPlan):
+            raise ValidationFailed("plan_details requires a SyncPlan")
+        bundle = self._prepare(plan.set_id, plan.target, plan.mirror)
+        if bundle.plan.plan_hash != plan.plan_hash:
+            raise ConflictError("synchronization plan is stale; preview again")
+        action_by_destination = {
+            action.destination: action for action in plan.actions
+        }
+        registers: dict[str, Any] = {}
+        for rel, key in REGISTERS:
+            action = action_by_destination.get(rel)
+            snapshot = bundle.register_snapshots[rel]
+            registers[rel] = {
+                "key": key,
+                "entry_count": len(snapshot.get("entries", ())),
+                "action": action.kind.value if action is not None else "absent",
+            }
+        return {
+            "figures": {
+                asset_id: dict(figure)
+                for asset_id, figure in sorted(bundle.figures.items())
+            },
+            "registers": registers,
+            "source_destinations": {
+                action.destination: action.source_path
+                for action in plan.actions
+                if action.source_path is not None
+            },
+        }
+
     def _prepare(
         self,
         set_id: str,

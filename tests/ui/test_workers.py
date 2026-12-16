@@ -317,3 +317,55 @@ def test_controlled_jobs_reenable_controls_after_failure_and_cancel(qapp):
     assert queued_calls == []
     assert not controller.is_running(second)
     assert queued_button.isEnabled()
+
+
+def test_controlled_job_restore_is_mutation_gate_aware(qapp):
+    from assetgen.ui.controllers import MutationGate
+
+    gate = MutationGate()
+    controller = JobController(mutation_gate=gate)
+
+    writable_button = QPushButton("Generate")
+    gate.register(writable_button)
+    assert writable_button.isEnabled()
+    started = threading.Event()
+    release = threading.Event()
+    results: list[str] = []
+
+    job = controller.run_with_control(
+        writable_button,
+        lambda: (started.set(), release.wait(5), "done")[2],
+        on_success=results.append,
+        on_failure=lambda exc: results.append(f"error:{exc}"),
+    )
+    assert not writable_button.isEnabled()
+    _wait_until(qapp, started.is_set)
+    gate.set_read_only(True, "Another window holds the lock")
+    assert not writable_button.isEnabled()
+    release.set()
+    _wait_until(qapp, lambda: results == ["done"])
+    _wait_until(qapp, lambda: not controller.is_running(job))
+    # The job completion must not override the read-only gate.
+    assert not writable_button.isEnabled()
+    gate.set_read_only(False)
+    assert writable_button.isEnabled()
+
+    # A control intentionally disabled when writable stays disabled after a job.
+    disabled_button = QPushButton("Approve")
+    disabled_button.setEnabled(False)
+    gate.register(disabled_button)
+    second_release = threading.Event()
+    second_started = threading.Event()
+    second = controller.run_with_control(
+        disabled_button,
+        lambda: (second_started.set(), second_release.wait(5), "second")[2],
+        on_success=lambda _value: None,
+        on_failure=lambda _exc: None,
+    )
+    _wait_until(qapp, second_started.is_set)
+    assert not disabled_button.isEnabled()
+    gate.set_read_only(True, "Read only")
+    second_release.set()
+    _wait_until(qapp, lambda: not controller.is_running(second))
+    gate.set_read_only(False)
+    assert not disabled_button.isEnabled()

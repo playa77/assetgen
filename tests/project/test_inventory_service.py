@@ -785,6 +785,35 @@ def test_public_create_asset_and_replace_inventory_commit_semantics(store):
     assert len(store.events.read()) == before_events
 
 
+def test_replace_inventory_repairs_externally_corrupt_stored_text(store):
+    service = InventoryService(store)
+    canonical = store.paths.inventory.read_text(encoding="utf-8")
+    corrupt = canonical.replace("Generate: yes", "Generate: maybe", 1)
+    assert corrupt != canonical
+    store.paths.inventory.write_text(corrupt, encoding="utf-8")
+
+    # Ordinary mutators refuse the damaged stored inventory.
+    with pytest.raises(IntegrityError):
+        service.update_asset(
+            replace(service.assets()[0], title="Blocked"), expected_hash=store.inventory_hash()
+        )
+
+    repaired_hash = service.replace_inventory(
+        canonical,
+        expected_hash=store.inventory_hash(),
+        actor="Repair",
+    )
+    assert repaired_hash == store.inventory_hash()
+    assert store.paths.inventory.read_text(encoding="utf-8") == canonical
+    assert [asset.id for asset in service.assets()] == ["REF-PC", "CH-NI", "BG-1"]
+    revisions = service.history()
+    assert revisions and revisions[0].text == corrupt
+    event = store.events.read()[-1]
+    assert event.type == "inventory.updated"
+    assert event.payload["action"] == "raw_save"
+    assert event.actor == "Repair"
+
+
 def test_public_production_blocker_and_has_production_history(store):
     service = InventoryService(store)
     assert service.production_blocker("BG-1") is None

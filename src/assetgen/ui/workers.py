@@ -76,19 +76,30 @@ class JobController(QObject):
     """Run jobs sequentially and deliver terminal results on the GUI thread."""
 
     busy_changed = Signal(bool)
+    job_started = Signal(str)
     job_succeeded = Signal(str, object)
     job_failed = Signal(str, object)
     job_cancelled = Signal(str)
+    _started_signal = Signal(str)
     _terminal_signal = Signal(str, bool, object)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        parent: QObject | None = None,
+        *,
+        mutation_gate: Any = None,
+    ) -> None:
         super().__init__(parent)
+        self.mutation_gate = mutation_gate
         self._lock = threading.RLock()
         self._jobs: dict[JobId, _Job] = {}
         self._cancel_restorers: dict[JobId, list[Callable[[], None]]] = {}
         self._busy = False
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(1)
+        self._started_signal.connect(
+            self._deliver_started, Qt.ConnectionType.QueuedConnection
+        )
         self._terminal_signal.connect(
             self._deliver_terminal, Qt.ConnectionType.QueuedConnection
         )
@@ -204,14 +215,32 @@ class JobController(QObject):
         queued job is cancelled.  Callbacks always run on the GUI thread.
         """
 
+        gate = getattr(self, "mutation_gate", None)
+        original_state: bool | None = None
         if control is not None:
+            if gate is not None and hasattr(gate, "writable_enabled"):
+                original_state = gate.writable_enabled(control)
+            if original_state is None:
+                try:
+                    original_state = bool(control.isEnabled())
+                except Exception:
+                    original_state = None
             control.setEnabled(False)
 
         job_ref: list[JobId] = []
 
         def restore() -> None:
-            if control is not None:
-                control.setEnabled(True)
+            if control is None:
+                return
+            gate = getattr(self, "mutation_gate", None)
+            if gate is not None and hasattr(gate, "is_registered") and gate.is_registered(control):
+                gate.set_writable_enabled(
+                    control, True if original_state is None else original_state
+                )
+                return
+            if gate is not None and getattr(gate, "read_only", False):
+                return
+            control.setEnabled(True if original_state is None else original_state)
 
         def remove_restorer() -> None:
             job_id = job_ref[0] if job_ref else None
@@ -258,7 +287,12 @@ class JobController(QObject):
             if job is None or job.status != "queued":
                 return False
             job.status = "running"
-            return True
+        self._started_signal.emit(job_id)
+        return True
+
+    @Slot(str)
+    def _deliver_started(self, job_id: JobId) -> None:
+        self.job_started.emit(job_id)
 
     def _force_fail_job(self, job_id: JobId, exc: BaseException) -> None:
         with self._lock:

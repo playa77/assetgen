@@ -242,6 +242,13 @@ class ProviderRequest:
         if not isinstance(self.prompt, str):
             raise ValidationFailed("provider request prompt must be a string")
         image_config = _freeze_mapping("image_config", self.image_config)
+        reserved = {"model", "prompt", "n", "input_references"}
+        conflicts = sorted(key for key in image_config if key in reserved)
+        if conflicts:
+            raise ValidationFailed(
+                "image_config must not override reserved request keys: "
+                + ", ".join(conflicts)
+            )
         input_references = _string_tuple(
             "input_references", self.input_references
         )

@@ -298,7 +298,11 @@ def test_mutation_gate_read_only_disables_mutators_but_keeps_inspection(
     )
 
     gate = MutationGate()
-    workspace = ProductionWorkspace(store=store, mutation_gate=gate)
+    workspace = ProductionWorkspace(
+        store=store,
+        mutation_gate=gate,
+        confirm_group_copy=lambda _message: False,
+    )
     workspace.show()
     qapp.processEvents()
     workspace.select_asset("TARGET")
@@ -357,6 +361,7 @@ def test_mutation_gate_read_only_disables_mutators_but_keeps_inspection(
     assert generated.count() == 0
     assert approved.count() == 0
     assert copied.count() == 0
+    assert workspace.group_copy_dialog is None
 
     # Inspection and selection remain available.
     workspace.browser.select_asset("BG01")
@@ -396,6 +401,140 @@ def test_mutation_gate_read_only_disables_mutators_but_keeps_inspection(
         readonly_workspace.close()
     finally:
         readonly_store.close()
+    workspace.close()
+
+
+
+def _group_copy_fixture(
+    make_store, add_attempt, approve_asset, groups, asset_factory
+):
+    assets = (
+        asset_factory("BG01", order=10, kind="background", groups=("props",)),
+        asset_factory("BG02", order=20, kind="background", groups=("props",)),
+        asset_factory(
+            "TARGET",
+            order=30,
+            kind="sprite",
+            references=("BG01", "BG02"),
+        ),
+    )
+    store = make_store(assets, groups_=groups)
+    add_attempt(store, "BG01", number=1)
+    approve_asset(store, "BG01", 1)
+    add_attempt(store, "TARGET", number=1)
+    sets = SetService(store)
+    sets.create_empty("Backup")
+    add_attempt(store, "BG02", number=1, set_id="backup")
+    approve_asset(store, "BG02", 1, set_id="backup")
+    return store
+
+
+def test_group_copy_callback_cancel_confirm_preview_hash_and_refresh(
+    qapp, make_store, add_attempt, approve_asset, groups, asset_factory
+):
+    store = _group_copy_fixture(
+        make_store, add_attempt, approve_asset, groups, asset_factory
+    )
+    responses: list[bool] = []
+    prompts: list[str] = []
+    workspace = ProductionWorkspace(
+        store=store,
+        confirm_group_copy=lambda message: (prompts.append(message), responses.pop(0))[1],
+    )
+    workspace.show()
+    qapp.processEvents()
+    workspace.select_asset("TARGET")
+    details = workspace.details
+    copy_button = details.reference_widgets["BG02"]["group_copy_buttons"][0]
+    assert copy_button.isEnabled()
+
+    # Cancel: preview is built and hashed, but nothing is committed.
+    spy = QSignalSpy(workspace.group_copy_requested)
+    responses.append(False)
+    copy_button.click()
+    qapp.processEvents()
+    assert spy.count() == 1
+    assert spy.at(0)[0] == "props"
+    assert spy.at(0)[1] == "backup"
+    assert workspace.last_group_copy_cancelled is True
+    assert workspace.last_group_copy_error is None
+    assert workspace.last_group_copy_preview is None
+    assert "Plan hash:" in prompts[-1]
+    assert not store.load_state("original").asset_state("BG02").is_approved
+    assert "BG02" in details.reference_widgets
+
+    # Confirm: the exact previewed plan hash is committed into the active set.
+    responses.append(True)
+    copy_button = details.reference_widgets["BG02"]["group_copy_buttons"][0]
+    copy_button.click()
+    qapp.processEvents()
+    assert spy.count() == 2
+    assert workspace.last_group_copy_cancelled is False
+    assert workspace.last_group_copy_error is None
+    preview = workspace.last_group_copy_preview
+    assert preview is not None
+    assert preview.plan_hash in prompts[-1]
+    assert preview.plan_hash in workspace.last_group_copy_message
+    assert preview.source_set == "backup"
+    assert preview.destination_set == "original"
+    assert "BG02" in preview.approved_members
+    state = store.load_state("original")
+    assert state.asset_state("BG02").is_approved
+    assert state.asset_state("BG02").approval is not None
+    assert store.paths.export_file("original", "BG02", ".png").is_file()
+    assert store.paths.export_file("backup", "BG02", ".png").is_file()
+    # Refreshed references no longer offer a missing-reference copy action.
+    assert details.reference_widgets["BG02"]["group_copy_buttons"] == []
+    assert workspace.selected_asset_id == "TARGET"
+    workspace.close()
+
+
+def test_group_copy_default_confirmation_dialog_is_non_modal_and_cancel_safe(
+    qapp, make_store, add_attempt, approve_asset, groups, asset_factory
+):
+    store = _group_copy_fixture(
+        make_store, add_attempt, approve_asset, groups, asset_factory
+    )
+    workspace = ProductionWorkspace(store=store)
+    workspace.show()
+    qapp.processEvents()
+    workspace.select_asset("TARGET")
+    copy_button = workspace.details.reference_widgets["BG02"][
+        "group_copy_buttons"
+    ][0]
+    copy_button.click()
+    qapp.processEvents()
+    dialog = workspace.group_copy_dialog
+    assert dialog is not None
+    assert dialog.isVisible()
+    assert dialog.isModal() is False
+    assert "Plan hash:" in dialog.message_label.text()
+    assert workspace.pending_group_copy_preview is not None
+    assert workspace.last_group_copy_preview is None
+
+    dialog.cancel_button.click()
+    qapp.processEvents()
+    assert workspace.last_group_copy_cancelled is True
+    assert workspace.pending_group_copy_preview is None
+    assert workspace.last_group_copy_error is None
+    assert not store.load_state("original").asset_state("BG02").is_approved
+    assert workspace.group_copy_dialog is None
+
+    # Confirm through the non-modal dialog commits the previewed copy.
+    copy_button = workspace.details.reference_widgets["BG02"][
+        "group_copy_buttons"
+    ][0]
+    copy_button.click()
+    qapp.processEvents()
+    dialog = workspace.group_copy_dialog
+    assert dialog is not None
+    dialog.confirm_button.click()
+    qapp.processEvents()
+    assert workspace.last_group_copy_error is None
+    assert workspace.last_group_copy_preview is not None
+    assert store.load_state("original").asset_state("BG02").is_approved
+    assert workspace.group_copy_dialog is None
+    assert workspace.details.reference_widgets["BG02"]["group_copy_buttons"] == []
     workspace.close()
 
 

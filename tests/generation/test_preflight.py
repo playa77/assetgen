@@ -815,6 +815,18 @@ def test_provider_contract_records_preserve_exact_values():
     }
     with pytest.raises(ValidationFailed):
         ProviderRequest(model="test/model", prompt="prompt", n=2)
+    for reserved_key, value in {
+        "model": "other/model",
+        "prompt": "other prompt",
+        "n": 2,
+        "input_references": (),
+    }.items():
+        with pytest.raises(ValidationFailed):
+            ProviderRequest(
+                model="test/model",
+                prompt="prompt",
+                image_config={reserved_key: value},
+            )
     with pytest.raises(ValidationFailed):
         ProviderImage(data="not bytes", media_type="image/png")
     with pytest.raises(ValidationFailed):

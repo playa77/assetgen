@@ -207,6 +207,7 @@ def test_run_acceptance_covers_all_nine_scenarios_and_writes_report_artifacts(
 
     # Every scenario carries meaningful, invariant-bearing details.
     inventory = _report_scenario(report, "inventory-validation")
+    assert inventory.details["entry_path"] == "launcher-new-llm-text"
     assert inventory.details["diagnostic_classes_covered"] >= 10
     assert inventory.details["invalid_saves_refused"] is True
     assert inventory.details["canonical_saved"] is True
@@ -224,6 +225,8 @@ def test_run_acceptance_covers_all_nine_scenarios_and_writes_report_artifacts(
     imported = _report_scenario(report, "exitwound-import")
     assert imported.details["current"]["source_manifest_unchanged"] is True
     assert imported.details["legacy"]["source_manifest_unchanged"] is True
+    assert imported.details["current"]["source_ui_unchanged"] is True
+    assert imported.details["legacy"]["source_ui_unchanged"] is True
     assert imported.details["current"]["copied_hashes_verified"] > 0
     assert imported.details["legacy"]["copied_hashes_verified"] > 0
     assert imported.details["current"]["active_set"] == "main"
@@ -276,9 +279,20 @@ def test_run_acceptance_covers_all_nine_scenarios_and_writes_report_artifacts(
     restore = _report_scenario(report, "workspace-restore")
     assert restore.details["restored"] is True
     assert restore.details["project_root"]
+    assert restore.details["relaunch_via_launcher"] is True
+    assert restore.details["entry_path"] == "launcher-restore-last-project"
     assert restore.details["active_set"] == "original"
+    assert restore.details["set_ids"] == ["backup", "original"]
     assert restore.details["selected_asset_id"] == "B"
+    assert restore.details["selected_attempt_number"] == 1
     assert restore.details["working_prompt"]
+    assert restore.details["model_id"] == "recording/studio-png"
+    assert restore.details["top_bar"]["model"] == "Model: recording/studio-png"
+    assert restore.details["top_bar"]["progress"] == "Approved: 2/3"
+    assert "Project cost:" in restore.details["top_bar"]["project_cost"]
+    assert restore.details["viewer_preferences"]["viewer_background"] == "dark"
+    assert restore.details["viewer_preferences"]["viewer_zoom"] == 1.75
+    assert restore.details["viewer_preferences"]["comparison_mode"] == "divider"
     assert restore.details["theme"] == "dark"
     assert restore.details["window_state_present"] is True
     assert restore.details["filters"]["search"]
@@ -425,9 +439,17 @@ def test_cli_acceptance_report_works_isolated_without_network_or_keyring(
     assert len(payload["scenarios"]) == 9
     assert all(item["status"] == "passed" for item in payload["scenarios"])
 
-    settings_files = sorted(config_dir.rglob("settings.json"))
-    assert len(settings_files) == 1
-    settings_file = settings_files[0]
+    # Scenario 9 stays inside the report sandbox; the ambient XDG config root
+    # is never created or modified.
+    assert not config_dir.exists()
+    first_run = next(
+        item for item in payload["scenarios"] if item["id"] == "first-run-bundle"
+    )
+    isolated = first_run["details"]["isolated_config"]
+    assert isolated["config_strategy"] == "report_isolated_config"
+    settings_file = Path(isolated["settings_file"])
+    assert settings_file.is_file()
+    assert settings_file.is_relative_to(report_dir)
     mode = settings_file.stat().st_mode & 0o777
     assert mode & 0o077 == 0
     settings_text = settings_file.read_text(encoding="utf-8")

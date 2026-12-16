@@ -80,37 +80,114 @@ def test_create_application_returns_qapplication_singleton(qapp):
     assert app.applicationName() == "AssetGen"
 
 
-def test_four_navigation_destinations_and_placeholder_pages(qapp, tmp_path):
+def test_four_navigation_destinations_host_real_workspaces(qapp, tmp_path):
     settings = AppSettings.load(tmp_path / "settings.json")
-    window = MainWindow(settings=settings, credentials=_credentials())
+    launcher = ProjectLauncher(settings, credentials=_credentials())
+    window = launcher.window
     try:
         expected = ["Production", "Review", "Inventory", "Project"]
         assert list(window.navigation_buttons.keys()) == expected
         assert list(window.workspace_pages.keys()) == expected
+        launcher.create_project(tmp_path / "Demo.assetgen", "Demo")
+        from assetgen.ui.inventory.workspace import InventoryWorkspace
+        from assetgen.ui.production.workspace import ProductionWorkspace
+        from assetgen.ui.project.workspace import ProjectWorkspace
+        from assetgen.ui.review.workspace import ReviewWorkspace
+
+        expected_types = {
+            "Production": ProductionWorkspace,
+            "Review": ReviewWorkspace,
+            "Inventory": InventoryWorkspace,
+            "Project": ProjectWorkspace,
+        }
+        assert set(window.workspaces) == set(expected)
         for name in expected:
             window.navigation_buttons[name].click()
+            qapp.processEvents()
             assert window.current_destination == name
             assert window.content_stack.currentWidget() is window.workspace_pages[name]
-            page = window.workspace_pages[name]
-            labels = [label.text() for label in page.findChildren(QLabel)]
-            assert any(name in text for text in labels), (name, labels)
+            workspace = window.workspaces[name]
+            assert isinstance(workspace, expected_types[name])
+            assert window.workspace_pages[name].isAncestorOf(workspace)
+            assert workspace.store is launcher.store
+            page_labels = [
+                label.text() for label in window.workspace_pages[name].findChildren(QLabel)
+            ]
+            assert not any("placeholder" in text.lower() for text in page_labels)
         window.navigate_to("Review")
         assert window.current_destination == "Review"
         assert window.content_stack.currentWidget() is window.workspace_pages["Review"]
     finally:
+        launcher.close_project()
         window.close()
 
 
 def test_mutation_gate_disables_every_mutating_action_in_read_only_mode(qapp, tmp_path):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from pathlib import PurePosixPath
+
+    from assetgen.domain.models import Alpha, AssetDefinition, ImageFormat, OutputSpec
+    from assetgen.formats.inventory import write_inventory
+    from assetgen.generation import ProviderImage
+    from assetgen.generation.service import AttemptRecorder
+    from assetgen.project.inventory import InventoryService
+
     settings = AppSettings.load(tmp_path / "settings.json")
-    window = MainWindow(settings=settings, credentials=_credentials())
+    launcher = ProjectLauncher(settings, credentials=_credentials())
+    window = launcher.window
     try:
+        store = launcher.create_project(tmp_path / "Gated.assetgen", "Gated")
+        asset = AssetDefinition(
+            id="A",
+            title="Alpha",
+            kind="sprite",
+            order=10,
+            generate=True,
+            output=OutputSpec(
+                size=(8, 8),
+                aspect=(1, 1),
+                alpha=Alpha.OPAQUE,
+                format=ImageFormat.PNG,
+                destination=PurePosixPath("assets/A.png"),
+            ),
+            prompt="Inventory prompt",
+        )
+        InventoryService(store).replace_inventory(
+            write_inventory((asset,)),
+            expected_hash=store.inventory_hash(),
+            actor="Test",
+        )
+        production = window.production_workspace
+        assert production is not None
+        production.refresh()
+        production.select_asset("A")
+        buffer = BytesIO()
+        Image.new("RGBA", (8, 8), (200, 10, 10, 255)).save(buffer, format="PNG")
+        recorder = AttemptRecorder(store)
+        handle = recorder.begin("original", "A", prompt="prompt", attempt_number=1)
+        recorder.complete(
+            handle,
+            provider="openrouter",
+            model="test/model",
+            elapsed_s=0.5,
+            cost_usd=None,
+            images=(ProviderImage(buffer.getvalue(), "image/png"),),
+        )
+        production.refresh()
+        production.select_asset("A")
+        qapp.processEvents()
+        assert production.generate_action.isEnabled()
+
         extra = QPushButton("Import")
         window.register_mutating_action(extra)
         actions = window.mutating_actions()
         assert len(actions) >= 7
         assert extra in actions
-        assert all(action.isEnabled() for action in actions)
+        assert extra.isEnabled()
+        assert production.generate_action.isEnabled()
 
         window.set_read_only(True, "Project is read-only for this test")
         assert window.read_only
@@ -122,6 +199,8 @@ def test_mutation_gate_disables_every_mutating_action_in_read_only_mode(qapp, tm
         assert not window.read_only_banner.isHidden()
         assert "read-only" in window.read_only_banner.text().lower()
         assert "Project is read-only for this test" in window.read_only_banner.text()
+        assert production.read_only
+        assert production.details.prompt_editor.isReadOnly()
 
         late = QPushButton("Late action")
         window.register_mutating_action(late)
@@ -131,10 +210,13 @@ def test_mutation_gate_disables_every_mutating_action_in_read_only_mode(qapp, tm
         assert not window.read_only
         assert window.writable
         assert window.can_mutate
-        assert all(action.isEnabled() for action in window.mutating_actions())
+        assert extra.isEnabled()
         assert late.isEnabled()
+        assert production.generate_action.isEnabled()
+        assert not production.details.prompt_editor.isReadOnly()
         assert window.read_only_banner.isHidden()
     finally:
+        launcher.close_project()
         window.close()
 
 
@@ -158,7 +240,15 @@ def test_window_settings_save_on_change_and_merge_unknown_fields(qapp, tmp_path)
     try:
         window.resize(1080, 720)
         window.move(23, 34)
-        qapp.processEvents()
+        # Geometry persistence is debounced; a single timer flush writes it.
+        _wait_until(
+            qapp,
+            lambda: loads_json(path.read_text(encoding="utf-8"))
+            .get("window_state", {})
+            .get("width")
+            == window.width(),
+            timeout=3.0,
+        )
 
         raw_text = path.read_text(encoding="utf-8")
         data = loads_json(raw_text)
@@ -316,7 +406,11 @@ def test_api_key_entry_uses_keyring_and_environment_precedence(
         env_window.api_key_clear_button.click()
         assert env_service.get_openrouter_key() == "env-secret-789"
         env_window.resize(1000, 700)
-        qapp.processEvents()
+        _wait_until(
+            qapp,
+            lambda: (tmp_path / "settings2.json").is_file(),
+            timeout=3.0,
+        )
         settings_text = (tmp_path / "settings2.json").read_text(
             encoding="utf-8"
         )
@@ -425,6 +519,16 @@ def test_read_only_second_open_disables_every_mutating_action_and_never_writes(
         actions = window2.mutating_actions()
         assert len(actions) >= 7
         assert all(not action.isEnabled() for action in actions)
+        assert window2.production_workspace is not None
+        assert window2.review_workspace is not None
+        assert window2.inventory_workspace is not None
+        assert window2.project_workspace is not None
+        assert set(window2.workspaces) == {
+            "Production",
+            "Review",
+            "Inventory",
+            "Project",
+        }
         placeholder_buttons = [
             button
             for button in window2.findChildren(QPushButton)
@@ -432,7 +536,6 @@ def test_read_only_second_open_disables_every_mutating_action_and_never_writes(
         ]
         assert placeholder_buttons
         assert all(not button.isEnabled() for button in placeholder_buttons)
-        assert window2.placeholder_actions
 
         with pytest.raises(ConflictError):
             store2.save_config(store2.load_config())
@@ -442,6 +545,9 @@ def test_read_only_second_open_disables_every_mutating_action_and_never_writes(
         assert settings2.recent_projects == [str(project_dir.resolve())]
 
         # Closing the first writable instance lets the second acquire the lock.
+        extra = QPushButton("Extra")
+        window2.register_mutating_action(extra)
+        assert not extra.isEnabled()
         launcher1.close_project()
         launcher2.close_project()
         upgraded = launcher2.open_project(project_dir)
@@ -450,7 +556,8 @@ def test_read_only_second_open_disables_every_mutating_action_and_never_writes(
         assert window2.writable
         assert window2.can_mutate
         assert window2.read_only_banner.isHidden()
-        assert all(action.isEnabled() for action in window2.mutating_actions())
+        assert extra.isEnabled()
+        assert window2.set_selector.isEnabled()
     finally:
         if launcher2 is not None:
             launcher2.close_project()

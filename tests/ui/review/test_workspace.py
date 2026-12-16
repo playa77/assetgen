@@ -811,6 +811,67 @@ def test_read_only_mutation_gate_disables_mutators_but_keeps_viewing_filtering_a
     assert workspace.read_only_banner.isHidden()
 
 
+def test_revoke_requires_confirmation_retains_files_and_respects_read_only_gate(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("BG01", title="Backdrop", order=10),))
+    add_attempt(store, "BG01", number=1)
+    approval = approve_asset(store, "BG01", 1)
+    export_path = store.root / approval.export_path
+    assert export_path.is_file()
+    export_bytes = export_path.read_bytes()
+    master_path = store.paths.asset_attempts_dir("original", "BG01") / "001" / "01.png"
+    assert master_path.is_file()
+    master_bytes = master_path.read_bytes()
+    responses: list[bool] = []
+    prompts: list[str] = []
+    workspace = ReviewWorkspace(
+        store=store,
+        confirm=lambda message: (prompts.append(message), responses.pop(0))[1],
+    )
+    workspace.show()
+    qapp.processEvents()
+    assert workspace.select_asset("BG01") is True
+    qapp.processEvents()
+    assert workspace.revoke_button.isEnabled()
+    assert "attempt 1" in workspace.revoke_button.toolTip()
+
+    # Cancel leaves the committed approval and files untouched.
+    responses.append(False)
+    workspace.revoke_button.click()
+    qapp.processEvents()
+    assert prompts and "attempt 1" in prompts[-1]
+    assert "BG01" in prompts[-1]
+    assert "retained" in prompts[-1]
+    assert ApprovalService(store).current_approval("original", "BG01") is not None
+    assert store.load_state("original").asset_state("BG01").is_approved
+    assert "cancelled" in workspace.status_label.text().lower()
+    assert export_path.read_bytes() == export_bytes
+
+    # Read-only disables the action and refuses programmatic calls.
+    workspace.mutation_gate.set_read_only(True, "Another window holds the lock")
+    qapp.processEvents()
+    assert workspace.revoke_button.isEnabled() is False
+    assert workspace.revoke_selected() is None
+    assert ApprovalService(store).current_approval("original", "BG01") is not None
+    workspace.mutation_gate.set_read_only(False)
+    qapp.processEvents()
+    assert workspace.revoke_button.isEnabled()
+
+    # Confirm revokes the approval while retaining masters, export, and history.
+    responses.append(True)
+    workspace.revoke_button.click()
+    qapp.processEvents()
+    assert ApprovalService(store).current_approval("original", "BG01") is None
+    assert not store.load_state("original").asset_state("BG01").is_approved
+    assert export_path.read_bytes() == export_bytes
+    assert master_path.read_bytes() == master_bytes
+    assert "revoked" in workspace.status_label.text().lower()
+    assert store.events.read()[-1].type == "approval.revoked"
+    assert workspace.revoke_button.isEnabled() is False
+    assert workspace.select_asset("BG01") is True
+
+
 def test_read_only_store_disables_mutators_while_viewing_remains_available(
     qapp, make_store, asset_factory, add_attempt, approve_asset
 ):

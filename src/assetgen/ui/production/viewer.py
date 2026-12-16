@@ -515,15 +515,22 @@ class ImageCanvas(QGraphicsView):
         def on_loaded(pixmap: QPixmap) -> None:
             if token != self._request_token:
                 return
-            self._loading = False
-            self._apply_pixmap(pixmap)
-            self.image_loaded.emit(str(source))
+            try:
+                self._loading = False
+                self._apply_pixmap(pixmap)
+                self.image_loaded.emit(str(source))
+            except RuntimeError:
+                # The viewer was destroyed while the background decode finished.
+                return
 
         def on_error(message: str) -> None:
             if token != self._request_token:
                 return
-            self._loading = False
-            self.image_failed.emit(message)
+            try:
+                self._loading = False
+                self.image_failed.emit(message)
+            except RuntimeError:
+                return
 
         self._loader.request(
             source, on_loaded=on_loaded, on_error=on_error
@@ -1309,6 +1316,7 @@ class AttemptViewer(QWidget):
     # ---- controls --------------------------------------------------------
 
     def set_background(self, mode: str, color: str | None = None) -> None:
+        previous = self.canvas.background_mode
         self.canvas.set_background_mode(mode, color=color)
         index = self.background_selector.findData(mode)
         if index >= 0 and self.background_selector.currentIndex() != index:
@@ -1317,6 +1325,8 @@ class AttemptViewer(QWidget):
                 self.background_selector.setCurrentIndex(index)
             finally:
                 self.background_selector.blockSignals(False)
+        if self.canvas.background_mode != previous:
+            self.background_changed.emit(self.canvas.background_mode)
 
     def _on_background_selector_changed(self, index: int) -> None:
         mode = self.background_selector.itemData(index)

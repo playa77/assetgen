@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
+    QDialog,
+    QHBoxLayout,
     QLabel,
     QMenuBar,
+    QPushButton,
     QSplitter,
     QToolBar,
     QVBoxLayout,
@@ -65,6 +69,9 @@ def _default_set_state() -> dict[str, Any]:
         "sort": GENERATION_SORT,
         "presentation": PRESENTATION_LIST,
         "splitter_sizes": None,
+        "viewer_background": "checkerboard",
+        "viewer_zoom": 1.0,
+        "comparison_mode": "side_by_side",
     }
 
 
@@ -112,7 +119,70 @@ def _sanitize_set_state(value: Any) -> dict[str, Any]:
     if isinstance(presentation, str) and presentation in VALID_PRESENTATIONS:
         state["presentation"] = presentation
     state["splitter_sizes"] = _sanitize_splitter_sizes(value.get("splitter_sizes"))
+    background = value.get("viewer_background")
+    if isinstance(background, str) and background in (
+        "checkerboard",
+        "light",
+        "dark",
+        "custom",
+    ):
+        state["viewer_background"] = background
+    zoom = value.get("viewer_zoom")
+    if (
+        isinstance(zoom, (int, float))
+        and not isinstance(zoom, bool)
+        and 0.05 <= float(zoom) <= 64.0
+    ):
+        state["viewer_zoom"] = float(zoom)
+    comparison_mode = value.get("comparison_mode")
+    if isinstance(comparison_mode, str) and comparison_mode in (
+        "side_by_side",
+        "divider",
+    ):
+        state["comparison_mode"] = comparison_mode
     return state
+
+
+class GroupCopyConfirmDialog(QDialog):
+    """Non-blocking preview-only confirmation for copying a group."""
+
+    confirmed = Signal()
+    cancelled = Signal()
+
+    def __init__(self, message: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("groupCopyConfirmDialog")
+        self.setWindowTitle("Copy group")
+        self.setModal(False)
+        self.setMinimumWidth(460)
+        layout = QVBoxLayout(self)
+        self.message_label = QLabel(message)
+        self.message_label.setObjectName("groupCopyMessageLabel")
+        self.message_label.setWordWrap(True)
+        self.message_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        layout.addWidget(self.message_label)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setObjectName("groupCopyCancelButton")
+        self.confirm_button = QPushButton("Copy group")
+        self.confirm_button.setObjectName("groupCopyConfirmButton")
+        self.confirm_button.setProperty("primary", True)
+        self.cancel_button.clicked.connect(self._on_cancel)
+        self.confirm_button.clicked.connect(self._on_confirm)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.confirm_button)
+        layout.addLayout(buttons)
+
+    def _on_cancel(self) -> None:
+        self.cancelled.emit()
+        self.reject()
+
+    def _on_confirm(self) -> None:
+        self.confirmed.emit()
+        self.accept()
 
 
 class ProductionWorkspace(QWidget):
@@ -126,7 +196,11 @@ class ProductionWorkspace(QWidget):
     compare_requested = Signal(str, int)
     reference_navigate_requested = Signal(str)
     group_copy_requested = Signal(str, str)
+    revoke_requested = Signal()
+    cancel_queued_requested = Signal()
     search_requested = Signal()
+    set_changed = Signal(str)
+    set_loaded = Signal(str)
 
     def __init__(
         self,
@@ -137,6 +211,7 @@ class ProductionWorkspace(QWidget):
         *,
         settings_controller: SettingsController | None = None,
         working_repository: WorkingRepository | None = None,
+        confirm_group_copy: Callable[[str], bool] | None = None,
     ) -> None:
         super().__init__(parent)
         self._owns_gate = mutation_gate is None
@@ -173,6 +248,29 @@ class ProductionWorkspace(QWidget):
         self._restoring_state = False
         self._loading_set = False
         self._last_splitter_sizes: list[int] = list(DEFAULT_SPLITTER_SIZES)
+        self._pending_splitter_sizes: list[int] | None = None
+        self._viewer_preferences: dict[str, Any] = {
+            "viewer_background": "checkerboard",
+            "viewer_zoom": 1.0,
+            "comparison_mode": "side_by_side",
+        }
+        self._persist_pending = False
+        self._persist_timer = QTimer(self)
+        self._persist_timer.setSingleShot(True)
+        self._persist_timer.setInterval(250)
+        self._persist_timer.timeout.connect(self._flush_pending_persist)
+        self.confirm_group_copy: Callable[[str], bool] | None = (
+            confirm_group_copy
+            if confirm_group_copy is not None
+            else None
+        )
+        self.last_group_copy_preview: Any = None
+        self.pending_group_copy_preview: Any = None
+        self.last_group_copy_message: str | None = None
+        self.last_group_copy_error: str | None = None
+        self.last_group_copy_cancelled = False
+        self.group_copy_dialog: GroupCopyConfirmDialog | None = None
+        self._queued_generation_count = 0
 
         # Public service handles; populated when a project is attached.
         self.inventory_service: InventoryService | None = None
@@ -218,6 +316,8 @@ class ProductionWorkspace(QWidget):
             self.compare_action,
             self.generate_action,
             self.approve_action,
+            self.revoke_action,
+            self.cancel_queued_action,
         ):
             self.production_menu.addAction(action)
         layout.addWidget(self.menu_bar)
@@ -238,6 +338,8 @@ class ProductionWorkspace(QWidget):
             self.compare_action,
             self.generate_action,
             self.approve_action,
+            self.revoke_action,
+            self.cancel_queued_action,
         ):
             self.toolbar.addAction(action)
         layout.addWidget(self.toolbar)
@@ -347,6 +449,19 @@ class ProductionWorkspace(QWidget):
             "Approve the selected or latest attempt (A)"
         )
 
+        self.revoke_action = QAction("Revoke approval", self)
+        self.revoke_action.setObjectName("revokeAction")
+        self.revoke_action.setToolTip(
+            "Revoke the active approval while retaining masters, exports, and external files"
+        )
+
+        self.cancel_queued_action = QAction("Cancel queued", self)
+        self.cancel_queued_action.setObjectName("cancelQueuedGenerationAction")
+        self.cancel_queued_action.setToolTip(
+            "Remove queued generation calls before they start; a running provider call cannot be cancelled"
+        )
+        self.cancel_queued_action.setEnabled(False)
+
         self._action_map = {
             "next": self.next_action,
             "search": self.search_action,
@@ -355,16 +470,25 @@ class ProductionWorkspace(QWidget):
             "compare": self.compare_action,
             "generate": self.generate_action,
             "approve": self.approve_action,
+            "revoke": self.revoke_action,
+            "cancel_queued": self.cancel_queued_action,
         }
         for action in self._action_map.values():
             self.addAction(action)
         # Only mutating actions participate in the gate; inspection actions
         # (search/compare/next/previous) stay independent so repeated
         # read-only gate calls can never disable them.
-        for action in (self.generate_action, self.approve_action):
+        for action in (
+            self.generate_action,
+            self.approve_action,
+            self.revoke_action,
+            self.cancel_queued_action,
+        ):
             self._gate.register(action)
         self.generate_action.setProperty("mutating", True)
         self.approve_action.setProperty("mutating", True)
+        self.revoke_action.setProperty("mutating", True)
+        self.cancel_queued_action.setProperty("mutating", True)
 
     def _connect_signals(self) -> None:
         self.browser.asset_selected.connect(self._on_browser_asset_selected)
@@ -384,6 +508,7 @@ class ProductionWorkspace(QWidget):
         )
         self.details.generate_requested.connect(self._request_generate)
         self.details.approve_requested.connect(self._request_approve)
+        self.details.revoke_requested.connect(self._request_revoke)
         self.details.compare_requested.connect(self._request_compare)
         self.details.reference_navigate_requested.connect(
             self._on_reference_navigate_requested
@@ -410,6 +535,12 @@ class ProductionWorkspace(QWidget):
         )
         self.approve_action.triggered.connect(
             lambda checked=False: self._request_approve()
+        )
+        self.revoke_action.triggered.connect(
+            lambda checked=False: self._request_revoke()
+        )
+        self.cancel_queued_action.triggered.connect(
+            lambda checked=False: self._on_cancel_queued_requested()
         )
 
         self.splitter.splitterMoved.connect(self._on_splitter_moved)
@@ -482,6 +613,7 @@ class ProductionWorkspace(QWidget):
             raise ValueError("attach_project requires a ProjectStore")
         if self._store is not None:
             self._record_current_state(persist=False)
+            self._flush_pending_persist(force=True)
         self._store = store
         self.inventory_service = InventoryService(store)
         self.approval_service = ApprovalService(store)
@@ -510,9 +642,10 @@ class ProductionWorkspace(QWidget):
     load_project = attach_project
 
     def clear_project(self) -> None:
+        self._persist_timer.stop()
         if self._store is not None:
             self._record_current_state(persist=False)
-            self._persist_project_state()
+            self._flush_pending_persist(force=True)
         self._store = None
         self._active_set = None
         self._selected_asset_id = None
@@ -573,6 +706,7 @@ class ProductionWorkspace(QWidget):
         self._project_state = project_state
 
     def _persist_project_state(self) -> None:
+        self._persist_pending = False
         if self._project_uuid is None:
             return
         projects = self._all_workspace_state.setdefault("projects", {})
@@ -588,11 +722,24 @@ class ProductionWorkspace(QWidget):
                 }
             )
 
+    def _schedule_persist(self) -> None:
+        if self._settings_controller is None:
+            return
+        self._persist_pending = True
+        self._persist_timer.start()
+
+    def _flush_pending_persist(self, *, force: bool = False) -> None:
+        self._persist_timer.stop()
+        if self._persist_pending or force:
+            self._persist_project_state()
+
     def _saved_set_state(self, set_id: str) -> dict[str, Any]:
         raw = self._project_state.get("sets", {}).get(set_id)
         return _sanitize_set_state(raw)
 
     def _current_splitter_sizes(self) -> list[int]:
+        if self._pending_splitter_sizes is not None:
+            return list(self._pending_splitter_sizes)
         sizes = [int(value) for value in self.splitter.sizes()]
         if len(sizes) == 3 and all(value > 0 for value in sizes):
             self._last_splitter_sizes = sizes
@@ -611,6 +758,7 @@ class ProductionWorkspace(QWidget):
             "sort": browser_state["sort"],
             "presentation": browser_state["presentation"],
             "splitter_sizes": self._current_splitter_sizes(),
+            **dict(self._viewer_preferences),
         }
 
     def _record_current_state(self, *, persist: bool = True) -> None:
@@ -621,10 +769,45 @@ class ProductionWorkspace(QWidget):
         sets = self._project_state.setdefault("sets", {})
         sets[self._active_set] = self._snapshot_current_set_state()
         if persist:
-            self._persist_project_state()
+            self._schedule_persist()
 
     def persist_state(self) -> None:
         self._record_current_state(persist=True)
+        self._flush_pending_persist(force=True)
+
+    def viewer_preferences(self) -> dict[str, Any]:
+        return dict(self._viewer_preferences)
+
+    def set_viewer_preferences(
+        self,
+        *,
+        background: str | None = None,
+        zoom: float | None = None,
+        comparison_mode: str | None = None,
+        persist: bool = True,
+    ) -> None:
+        changed = False
+        if background is not None and background != self._viewer_preferences.get(
+            "viewer_background"
+        ):
+            if background in ("checkerboard", "light", "dark", "custom"):
+                self._viewer_preferences["viewer_background"] = background
+                changed = True
+        if zoom is not None and float(zoom) != float(
+            self._viewer_preferences.get("viewer_zoom", 1.0)
+        ):
+            value = float(zoom)
+            if 0.05 <= value <= 64.0:
+                self._viewer_preferences["viewer_zoom"] = value
+                changed = True
+        if comparison_mode is not None and comparison_mode != self._viewer_preferences.get(
+            "comparison_mode"
+        ):
+            if comparison_mode in ("side_by_side", "divider"):
+                self._viewer_preferences["comparison_mode"] = comparison_mode
+                changed = True
+        if changed and persist:
+            self._record_current_state()
 
     def state_for_set(self, set_id: str) -> dict[str, Any] | None:
         raw = self._project_state.get("sets", {}).get(set_id)
@@ -663,8 +846,16 @@ class ProductionWorkspace(QWidget):
             sizes = state.get("splitter_sizes")
             if sizes is None:
                 sizes = list(DEFAULT_SPLITTER_SIZES)
+                self._pending_splitter_sizes = None
+            else:
+                self._pending_splitter_sizes = [int(value) for value in sizes]
             self.splitter.setSizes(list(sizes))
             self._last_splitter_sizes = [int(value) for value in sizes]
+            self._viewer_preferences = {
+                "viewer_background": state.get("viewer_background", "checkerboard"),
+                "viewer_zoom": state.get("viewer_zoom", 1.0),
+                "comparison_mode": state.get("comparison_mode", "side_by_side"),
+            }
             selected_asset = state.get("selected_asset_id")
             attempt_number = state.get("selected_attempt_number")
             if (
@@ -683,6 +874,7 @@ class ProductionWorkspace(QWidget):
             self._restoring_state = False
         self._update_actions()
         self._apply_read_only_state()
+        self.set_loaded.emit(set_id)
 
     def switch_set(self, set_id: str) -> bool:
         if self._store is None:
@@ -694,9 +886,10 @@ class ProductionWorkspace(QWidget):
         if not self._flush_prompt_before_change():
             return False
         self._record_current_state(persist=False)
-        self._persist_project_state()
+        self._flush_pending_persist(force=True)
         SetService(self._store).switch(set_id)
         self._load_set(set_id)
+        self.set_changed.emit(set_id)
         return True
 
     def refresh(self) -> None:
@@ -707,8 +900,9 @@ class ProductionWorkspace(QWidget):
             if not self._flush_prompt_before_change():
                 return
             self._record_current_state(persist=False)
-            self._persist_project_state()
+            self._flush_pending_persist(force=True)
             self._load_set(active_set)
+            self.set_changed.emit(active_set)
             return
         if not self._flush_prompt_before_change():
             return
@@ -740,6 +934,7 @@ class ProductionWorkspace(QWidget):
             self._restoring_state = False
         self._update_actions()
         self._apply_read_only_state()
+        self.set_changed.emit(active_set)
 
     reload = refresh
 
@@ -1072,6 +1267,34 @@ class ProductionWorkspace(QWidget):
             attempt_number = self._selected_attempts[-1].attempt_number
         self.approve_requested.emit(int(attempt_number))
 
+    def _request_revoke(self) -> None:
+        if self.read_only or self._store is None or self._selected_asset is None:
+            return
+        try:
+            state = self._store.load_state(self._active_set or "original")
+            if not state.asset_state(self._selected_asset.id).is_approved:
+                return
+        except Exception:
+            return
+        self.revoke_requested.emit()
+
+    def _on_cancel_queued_requested(self) -> None:
+        if self._store is None:
+            return
+        self.cancel_queued_requested.emit()
+
+    def set_queued_generation_count(self, count: int) -> None:
+        self._queued_generation_count = max(0, int(count))
+        self._gate.set_writable_enabled(
+            self.cancel_queued_action, self._queued_generation_count > 0
+        )
+        if self._queued_generation_count > 0:
+            self.cancel_queued_action.setText(
+                f"Cancel queued ({self._queued_generation_count})"
+            )
+        else:
+            self.cancel_queued_action.setText("Cancel queued")
+
     def _request_compare(self) -> None:
         if (
             self._store is None
@@ -1089,10 +1312,108 @@ class ProductionWorkspace(QWidget):
             attempt_number = self._selected_attempts[-1].attempt_number
         self.compare_requested.emit(self._selected_asset.id, int(attempt_number))
 
+    def _close_group_copy_dialog(self) -> None:
+        dialog = self.group_copy_dialog
+        self.group_copy_dialog = None
+        if dialog is not None:
+            try:
+                dialog.close()
+                dialog.deleteLater()
+            except RuntimeError:
+                pass
+
     def _on_group_copy_requested(self, group_id: str, source_set: str) -> None:
+        self.last_group_copy_error = None
+        self.last_group_copy_cancelled = False
+        self.pending_group_copy_preview = None
+        self.last_group_copy_message = None
         if self.read_only or self._store is None:
             return
         self.group_copy_requested.emit(group_id, source_set)
+        try:
+            service = SetService(self._store)
+            preview = service.preview_copy(group_id, source_set)
+        except (AssetGenError, OSError) as exc:
+            self.last_group_copy_error = str(exc)
+            return
+        message = (
+            f"Copy group {group_id!r} from set {source_set!r} into active set "
+            f"{preview.destination_set!r}?\n"
+            f"Approved assets to copy: {len(preview.approved_members)} "
+            f"({', '.join(preview.approved_members) or 'none'})\n"
+            f"Unapproved assets skipped: {len(preview.unapproved_members)}\n"
+            f"Plan hash: {preview.plan_hash}"
+        )
+        self.last_group_copy_message = message
+        self.pending_group_copy_preview = preview
+        if self.confirm_group_copy is not None:
+            try:
+                confirmed = bool(self.confirm_group_copy(message))
+            except Exception as exc:  # noqa: BLE001 - terminal UI error path
+                self.pending_group_copy_preview = None
+                self.last_group_copy_error = str(exc) or type(exc).__name__
+                return
+            if not confirmed:
+                self.pending_group_copy_preview = None
+                self.last_group_copy_cancelled = True
+                return
+            self._commit_group_copy(group_id, source_set, preview)
+            return
+        self._close_group_copy_dialog()
+        dialog = GroupCopyConfirmDialog(message, self)
+        dialog.confirmed.connect(
+            lambda g=group_id, s=source_set, p=preview: self._confirm_group_copy(
+                g, s, p
+            )
+        )
+        dialog.cancelled.connect(self._cancel_group_copy)
+        dialog.finished.connect(
+            lambda _result=0, source=dialog: self._clear_group_copy_dialog(source)
+        )
+        self.group_copy_dialog = dialog
+        dialog.show()
+
+    def _clear_group_copy_dialog(self, dialog: GroupCopyConfirmDialog) -> None:
+        if self.group_copy_dialog is dialog:
+            self.group_copy_dialog = None
+        try:
+            dialog.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _cancel_group_copy(self) -> None:
+        self.pending_group_copy_preview = None
+        self.last_group_copy_cancelled = True
+        self._close_group_copy_dialog()
+
+    def _confirm_group_copy(
+        self, group_id: str, source_set: str, preview: Any
+    ) -> None:
+        self._close_group_copy_dialog()
+        self._commit_group_copy(group_id, source_set, preview)
+
+    def _commit_group_copy(
+        self, group_id: str, source_set: str, preview: Any
+    ) -> bool:
+        self.last_group_copy_error = None
+        if self.read_only or self._store is None:
+            self.pending_group_copy_preview = None
+            return False
+        try:
+            service = SetService(self._store)
+            confirmation = preview.confirmation()
+            service.copy_group(group_id, source_set, confirmation)
+        except Exception as exc:  # noqa: BLE001 - terminal UI error path
+            self.last_group_copy_error = str(exc) or type(exc).__name__
+            self.pending_group_copy_preview = None
+            return False
+        self.last_group_copy_preview = preview
+        self.pending_group_copy_preview = None
+        selected_asset = self._selected_asset_id
+        self.refresh()
+        if selected_asset:
+            self.select_asset(selected_asset)
+        return True
 
     def _focus_search(self) -> None:
         if self._store is None:
@@ -1127,6 +1448,7 @@ class ProductionWorkspace(QWidget):
         values = [int(value) for value in sizes]
         if len(values) != 3 or any(value <= 0 for value in values):
             raise ValueError("pane sizes must be three positive integers")
+        self._pending_splitter_sizes = None
         self.splitter.setSizes(values)
         actual = [int(value) for value in self.splitter.sizes()]
         self._last_splitter_sizes = (
@@ -1163,8 +1485,18 @@ class ProductionWorkspace(QWidget):
         # Mutating actions/buttons participate in the gate.
         self._set_mutating_action(self.generate_action, generate_valid)
         self._set_mutating_action(self.approve_action, approve_valid)
+        revoke_valid = False
+        if has_asset and self._store is not None and self._active_set:
+            try:
+                revoke_valid = self._store.load_state(
+                    self._active_set
+                ).asset_state(self._selected_asset.id).is_approved
+            except Exception:
+                revoke_valid = False
+        self._set_mutating_action(self.revoke_action, revoke_valid)
         self.details.set_generate_enabled(generate_valid)
         self.details.set_approve_enabled(approve_valid)
+        self.details.set_revoke_enabled(revoke_valid)
 
         self.compare_action.setEnabled(compare_valid)
         self.details.set_compare_enabled(compare_valid)
@@ -1190,3 +1522,38 @@ class ProductionWorkspace(QWidget):
     def _set_mutating_action(self, action: QAction, intended: bool) -> None:
         allowed = bool(intended) and not self.read_only
         self._gate.set_writable_enabled(action, allowed)
+
+    def _apply_pending_splitter_sizes(self) -> None:
+        pending = self._pending_splitter_sizes
+        if not pending:
+            return
+        if self.splitter.width() < sum(pending):
+            return
+        self._pending_splitter_sizes = None
+        was_restoring = self._restoring_state
+        self._restoring_state = True
+        try:
+            self.splitter.setSizes(list(pending))
+            self._last_splitter_sizes = list(pending)
+        finally:
+            self._restoring_state = was_restoring
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().showEvent(event)
+        QTimer.singleShot(0, self._apply_pending_splitter_sizes)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        self._apply_pending_splitter_sizes()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._flush_pending_persist()
+        super().closeEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._flush_pending_persist()
+        super().hideEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self._flush_pending_persist()
+        super().focusOutEvent(event)

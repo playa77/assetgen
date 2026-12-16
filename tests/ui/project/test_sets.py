@@ -392,7 +392,13 @@ def test_project_workspace_embeds_views_context_and_shared_read_only_gate(
     )
 
     assert isinstance(workspace.tabs, QTabWidget)
-    assert workspace.tabs.count() == 2
+    assert workspace.tabs.count() == 4
+    assert [workspace.tabs.tabText(index) for index in range(4)] == [
+        "Sets",
+        "Progress and costs",
+        "Activity",
+        "Settings",
+    ]
     assert isinstance(workspace.set_manager, SetManager)
     assert isinstance(workspace.statistics_view, StatisticsView)
     assert workspace.statistics is workspace.statistics_view
@@ -464,4 +470,160 @@ def test_project_workspace_handles_no_project_gracefully(qapp):
     assert workspace.project_label.text() == "Project: none"
     assert workspace.active_set_label.text() == "Active set: none"
     assert workspace.open_sync_dialog() is None
-    assert workspace.open_import_wizard() is None
+    # Import creates a new project even when no project is currently open.
+    wizard = workspace.open_import_wizard()
+    assert wizard is not None
+    assert wizard is workspace.import_wizard
+    assert wizard.mutation_gate is workspace.mutation_gate
+    wizard.close()
+
+
+def test_project_workspace_activity_rename_viewer_and_export_folder(
+    qapp, make_store, add_attempt, approve_asset, make_settings, tmp_path
+):
+    from dataclasses import replace
+
+    store = make_store()
+    add_attempt(store, "BG01", number=1)
+    approve_asset(store, "BG01", 1)
+    settings = make_settings()
+    opened: list[object] = []
+    workspace = ProjectWorkspace(
+        store=store,
+        settings=settings,
+        folder_opener=lambda folder: opened.append(folder) or True,
+    )
+    workspace.show()
+    qapp.processEvents()
+
+    # Activity view is backed by the real event log and refreshes.
+    assert workspace.activity_table.rowCount() >= 1
+    before_rows = workspace.activity_table.rowCount()
+    workspace.refresh_activity_button.click()
+    qapp.processEvents()
+    assert workspace.activity_table.rowCount() == before_rows
+    events_before = len(store.events.read())
+
+    renamed_signals = []
+    workspace.sets_changed.connect(lambda: renamed_signals.append(True))
+    workspace.project_name_edit.setText("Renamed Project")
+    workspace.rename_project_button.click()
+    qapp.processEvents()
+    assert store.load_config().name == "Renamed Project"
+    assert workspace.project_label.text() == "Project: Renamed Project"
+    assert len(store.events.read()) == events_before + 1
+    assert store.events.read()[-1].type == "project.renamed"
+    assert renamed_signals
+    assert workspace.activity_table.rowCount() >= before_rows + 1
+    activity_events = [
+        workspace.activity_table.item(row, 1).text()
+        for row in range(workspace.activity_table.rowCount())
+        if workspace.activity_table.item(row, 1) is not None
+    ]
+    assert "project.renamed" in activity_events
+
+    # Viewer preference persists in app settings.
+    workspace.viewer_edit.setText("/usr/bin/desktop-viewer")
+    workspace.save_viewer_button.click()
+    qapp.processEvents()
+    assert settings.viewer == "/usr/bin/desktop-viewer"
+    from assetgen.project.settings import AppSettings
+
+    assert AppSettings.load(settings.path).viewer == "/usr/bin/desktop-viewer"
+
+    # Opening the internal exports folder uses the injected opener.
+    assert workspace.open_internal_exports_folder() is True
+    assert opened == [store.paths.exports_dir("original")]
+
+    # Adapter detection reads project export_adapters.
+    config = store.load_config()
+    store.save_config(
+        replace(
+            config,
+            export_adapters={
+                "exitwound": {
+                    "type": "exitwound",
+                    "adapter_id": "exitwound",
+                }
+            },
+        )
+    )
+    assert workspace.detect_sync_adapter_id() == "exitwound"
+    dialog = workspace.open_sync_dialog()
+    assert dialog is not None
+    assert dialog.adapter_id == "exitwound"
+    assert dialog.exporter.__class__.__name__ == "ExitWoundSynchronizer"
+    assert dialog.adapter_selector.currentData() == "exitwound"
+    dialog.close()
+
+    # Read-only gate disables rename/zip while inspection stays available.
+    workspace.mutation_gate.set_read_only(True, "Read only")
+    qapp.processEvents()
+    assert not workspace.rename_project_button.isEnabled()
+    assert not workspace.export_zip_button.isEnabled()
+    assert workspace.refresh_activity_button.isEnabled()
+    assert workspace.viewer_edit.isEnabled()
+    assert workspace.rename_project() is False
+    assert "read-only" in workspace.status_label.text().lower()
+    workspace.mutation_gate.set_read_only(False)
+    qapp.processEvents()
+    assert workspace.rename_project_button.isEnabled()
+    assert workspace.export_zip_button.isEnabled()
+    workspace.close()
+
+
+def test_project_workspace_zip_export_commits_manifest_and_verifies(
+    qapp, make_store, add_attempt, approve_asset, make_settings, manual_jobs, tmp_path
+):
+    import zipfile
+
+    store = make_store()
+    add_attempt(store, "BG01", number=1)
+    approve_asset(store, "BG01", 1)
+    settings = make_settings()
+    target = tmp_path / "approved.zip"
+    workspace = ProjectWorkspace(
+        store=store,
+        settings=settings,
+        job_controller=manual_jobs,
+        zip_chooser=lambda: target,
+    )
+    assert workspace.export_zip_button.isEnabled()
+    assert workspace.export_zip() is True
+    assert manual_jobs.submitted_count == 1
+    assert workspace._zip_pending == ("original", target)
+    manual_jobs.run_next()
+    qapp.processEvents()
+    assert workspace.zip_export_ok is True
+    assert workspace.zip_export_error is None
+    assert workspace.last_zip_result is not None
+    assert workspace.last_zip_result.set_id == "original"
+    assert workspace.last_zip_result.zip_path == target.resolve(strict=False)
+    assert target.is_file()
+    with zipfile.ZipFile(target, "r") as archive:
+        names = set(archive.namelist())
+        assert workspace.last_zip_result.manifest_name in names
+        assert "assets/BG01.png" in names
+        manifest = archive.read(workspace.last_zip_result.manifest_name).decode("utf-8")
+        assert "assets/BG01.png" in manifest
+        assert workspace.last_zip_result.entries[0].sha256 in manifest
+    assert "Exported" in workspace.status_label.text()
+
+    # Read-only refuses zip export without invoking the chooser.
+    workspace.mutation_gate.set_read_only(True, "Read only")
+    qapp.processEvents()
+    assert workspace.export_zip(tmp_path / "blocked.zip") is False
+    assert "read-only" in workspace.status_label.text().lower()
+    assert not (tmp_path / "blocked.zip").exists()
+    workspace.mutation_gate.set_read_only(False)
+    qapp.processEvents()
+
+    # A corrupt committed archive is rejected by verification.
+    workspace.zip_export_error = None
+    target.write_bytes(b"not a zip")
+    error = workspace._verify_zip_committed(
+        workspace.last_zip_result, "original", target
+    )
+    assert error is not None
+    assert "failed" in error.lower() or "verification" in error.lower()
+    workspace.close()

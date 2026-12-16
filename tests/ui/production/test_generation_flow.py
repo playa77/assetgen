@@ -774,6 +774,57 @@ def test_controller_no_double_submission_queued_cancel_and_hide_not_cancel(
     assert AttemptRecorder(store).list("original", "B") == ()
 
 
+def test_workspace_cancel_queued_generation_action_cancels_only_queued_calls(
+    qapp, make_store, asset_factory, wait_until
+):
+    store = make_store((asset_factory("A", order=10), asset_factory("B", order=20)))
+    provider = FakeProvider()
+    provider.block = True
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = make_controller(store, provider, workspace=workspace)
+    assert not workspace.cancel_queued_action.isEnabled()
+
+    driver = ModalDriver(qapp)
+    driver.on(ModelPicker, choose_model("test/good"))
+    driver.on(GenerationDialog, confirm_generation())
+    assert driver.run(lambda: controller.request_generate("A")) is True
+    wait_until(provider.entered.is_set, timeout=5)
+    assert controller.running_generation_count == 1
+    assert not workspace.cancel_queued_action.isEnabled()
+
+    workspace.select_asset("B")
+    driver = ModalDriver(qapp)
+    driver.on(GenerationDialog, confirm_generation())
+    assert driver.run(lambda: controller.request_generate("B")) is True
+    assert controller.queued_generation_count == 1
+    assert workspace.cancel_queued_action.isEnabled()
+    assert "Cancel queued (1)" in workspace.cancel_queued_action.text()
+    assert workspace.cancel_queued_action.property("mutating") is True
+
+    # Read-only disables cancellation; restoring writability restores the queue action.
+    workspace.mutation_gate.set_read_only(True, "Another window holds the lock")
+    qapp.processEvents()
+    assert not workspace.cancel_queued_action.isEnabled()
+    workspace.mutation_gate.set_read_only(False)
+    qapp.processEvents()
+    assert workspace.cancel_queued_action.isEnabled()
+
+    workspace.cancel_queued_action.trigger()
+    qapp.processEvents()
+    assert controller.queued_generation_count == 0
+    assert not workspace.cancel_queued_action.isEnabled()
+    assert "Cancel queued" == workspace.cancel_queued_action.text()
+    assert "cancelled" in (controller.status_text or "").lower()
+
+    provider.release.set()
+    wait_until(
+        lambda: controller.last_record is not None and not controller.is_generating
+    )
+    assert controller.last_record.asset_id == "A"
+    assert AttemptRecorder(store).list("original", "B") == ()
+
+
 # ---------------------------------------------------------------------------
 # Controller: alpha backgrounds and safe external viewer launch
 # ---------------------------------------------------------------------------

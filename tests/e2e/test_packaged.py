@@ -288,12 +288,17 @@ def test_packaged_executable_smoke_acceptance_and_first_run_configuration(
         first_run["details"]["format_help"]["bundled_data_available"] is True
     )
 
-    # First-run configuration was created under the isolated XDG config root
-    # with owner-only permissions and no secrets.
-    config_files = sorted(paths["config"].rglob("settings.json"))
-    assert len(config_files) == 1, list(paths["config"].rglob("*"))
-    settings_file = config_files[0]
-    assert settings_file.is_relative_to(paths["config"])
+    # First-run configuration stays inside the report sandbox; the ambient XDG
+    # config root is never created.
+    assert not paths["config"].exists(), list(paths["config"].rglob("*"))
+    isolated = first_run["details"]["isolated_config"]
+    assert isolated["config_strategy"] == "report_isolated_config"
+    assert isolated["settings_exists"] is True
+    assert isolated["mode_owner_only"] is True
+    assert isolated["no_secret_fields"] is True
+    settings_file = Path(isolated["settings_file"])
+    assert settings_file.is_file()
+    assert settings_file.is_relative_to(report_dir)
     assert stat.S_IMODE(settings_file.stat().st_mode) & 0o077 == 0
     settings_text = settings_file.read_text(encoding="utf-8")
     assert "api_key" not in settings_text.lower()
@@ -302,11 +307,6 @@ def test_packaged_executable_smoke_acceptance_and_first_run_configuration(
     settings = json.loads(settings_text)
     assert isinstance(settings, dict)
     assert "model_id" in settings and "theme" in settings
-    isolated = first_run["details"]["isolated_config"]
-    assert isolated["settings_exists"] is True
-    assert isolated["mode_owner_only"] is True
-    assert isolated["no_secret_fields"] is True
-    assert Path(isolated["settings_file"]).resolve() == settings_file.resolve()
 
     # The generated valid LLM-authored inventory validates with both the
     # packaged executable and the production parser.
@@ -345,7 +345,7 @@ def test_packaged_executable_smoke_acceptance_and_first_run_configuration(
     assert _real_config_snapshot() == real_home_before
     assert not (paths["home"] / ".config" / "AssetGen").exists()
     unexpected = []
-    allowed_roots = [report_dir, paths["config"]]
+    allowed_roots = [report_dir]
     for path in sorted(tmp_path.rglob("*")):
         if not path.is_file() or path.is_symlink():
             continue

@@ -585,6 +585,7 @@ class ReviewWorkspace(QWidget):
     review_selected = Signal(str, int)
     review_completed = Signal(str, str, int, str)
     assignment_recorded = Signal(str, str, str)
+    approval_revoked = Signal(str, str, object)
     error_occurred = Signal(str)
 
     def __init__(
@@ -596,6 +597,7 @@ class ReviewWorkspace(QWidget):
         set_id: str | None = None,
         approval_service: ApprovalService | None = None,
         actor: str = "Operator",
+        confirm: Any = None,
     ) -> None:
         super().__init__(parent)
         self._owns_gate = mutation_gate is None
@@ -614,6 +616,8 @@ class ReviewWorkspace(QWidget):
         self._syncing_selection = False
         self._loading_detail = False
         self.last_error: str | None = None
+        self._has_active_approval = False
+        self.confirm = confirm or self._default_confirm_revoke
 
         self._build_ui()
         self._connect_signals()
@@ -821,8 +825,15 @@ class ReviewWorkspace(QWidget):
         )
         self.approve_button.setProperty("mutating", True)
         self.approve_button.setProperty("primary", True)
+        self.revoke_button = QPushButton("Revoke approval")
+        self.revoke_button.setObjectName("reviewRevokeButton")
+        self.revoke_button.setToolTip(
+            "Revoke the active approval while retaining masters, exports, and external files"
+        )
+        self.revoke_button.setProperty("mutating", True)
         button_row.addWidget(self.request_review_button)
         button_row.addWidget(self.approve_button)
+        button_row.addWidget(self.revoke_button)
         detail_layout.addLayout(button_row)
 
         self.error_label = QLabel("")
@@ -849,6 +860,7 @@ class ReviewWorkspace(QWidget):
         # navigation, and inspection remain available in read-only mode.
         self._gate.register(self.request_review_button)
         self._gate.register(self.approve_button)
+        self._gate.register(self.revoke_button)
 
     def _connect_signals(self) -> None:
         self.filter_combo.currentIndexChanged.connect(self._on_filter_changed)
@@ -867,6 +879,9 @@ class ReviewWorkspace(QWidget):
         )
         self.approve_button.clicked.connect(
             lambda _checked=False: self.approve_selected()
+        )
+        self.revoke_button.clicked.connect(
+            lambda _checked=False: self.revoke_selected()
         )
         self._gate.changed.connect(self._on_gate_changed)
 
@@ -1023,6 +1038,10 @@ class ReviewWorkspace(QWidget):
         self._gate.set_writable_enabled(
             self.approve_button, bool(store_writable and has_attempt)
         )
+        self._gate.set_writable_enabled(
+            self.revoke_button,
+            bool(store_writable and has_asset and self._has_active_approval),
+        )
 
     def _mutation_block_reason(self) -> str | None:
         if self._store is None or self._set_id is None:
@@ -1042,6 +1061,7 @@ class ReviewWorkspace(QWidget):
 
     def _reset_detail_panel(self) -> None:
         self._loading_detail = True
+        self._has_active_approval = False
         try:
             self.attempt_selector.blockSignals(True)
             self.attempt_selector.clear()
@@ -1160,6 +1180,19 @@ class ReviewWorkspace(QWidget):
         self._selected_asset = asset
         self._selected_title = asset.title
         self._selected_attempts = attempts
+        self._has_active_approval = bool(asset_state.is_approved)
+        approval = asset_state.approval
+        if asset_state.is_approved and approval is not None:
+            self._gate.set_original_tooltip(
+                self.revoke_button,
+                f"Revoke approval of attempt {approval.attempt_number} for "
+                f"{asset.id} while retaining masters, exports, and external files",
+            )
+        else:
+            self._gate.set_original_tooltip(
+                self.revoke_button,
+                "Revoke the active approval while retaining masters, exports, and external files",
+            )
         self.selected_asset_label.setText(
             f"{asset.id} — {asset.title}" if asset.title else asset.id
         )
@@ -1365,3 +1398,71 @@ class ReviewWorkspace(QWidget):
         return approval
 
     approve = approve_selected
+
+    def _default_confirm_revoke(self, message: str) -> bool:
+        from PySide6.QtWidgets import QMessageBox
+
+        result = QMessageBox.question(
+            self,
+            "Revoke approval",
+            message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return result == QMessageBox.StandardButton.Yes
+
+    def revoke_selected(self):
+        """Revoke the selected asset's active approval after confirmation."""
+
+        reason = self._mutation_block_reason()
+        if reason is not None:
+            self._fail(reason)
+            return None
+        if self._selected_asset_id is None or self._set_id is None:
+            self._fail("Select an asset to revoke approval.")
+            return None
+        try:
+            approval = self._ensure_service().current_approval(
+                self._set_id, self._selected_asset_id
+            )
+        except AssetGenError as exc:
+            self._fail(str(exc))
+            return None
+        if approval is None:
+            self._fail("The selected asset has no active approval to revoke.")
+            return None
+        message = (
+            f"Revoke the approval of attempt {approval.attempt_number} for "
+            f"asset {approval.asset_id}?\n\n"
+            "The master image, approved export, and any external files are "
+            "retained; only the active approval is cleared."
+        )
+        try:
+            confirmed = bool(self.confirm(message))
+        except Exception as exc:  # noqa: BLE001 - terminal UI error path
+            self._fail(str(exc) or type(exc).__name__)
+            return None
+        if not confirmed:
+            self.status_label.setText("Approval revocation cancelled.")
+            self.status_label.setVisible(True)
+            return None
+        try:
+            revoked = self._ensure_service().revoke(
+                self._set_id, self._selected_asset_id, self.actor
+            )
+        except (AssetGenError, OSError, Exception) as exc:
+            self._fail(str(exc) or type(exc).__name__)
+            return None
+        self._clear_error()
+        self.status_label.setText(
+            f"Revoked approval of attempt {approval.attempt_number} for "
+            f"{approval.asset_id}."
+        )
+        self.status_label.setVisible(True)
+        self.refresh()
+        self.approval_revoked.emit(
+            self._set_id, approval.asset_id, revoked
+        )
+        return revoked
+
+    revoke = revoke_selected

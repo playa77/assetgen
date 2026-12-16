@@ -365,15 +365,20 @@ class RawInventoryEditor(QWidget):
         self._service = InventoryService(store)
         try:
             self._groups = tuple(store.load_config().groups)
-            text = store.paths.inventory.read_text(encoding="utf-8")
+            raw_inventory = store.paths.inventory.read_bytes()
             base_hash = store.inventory_hash()
-        except (AssetGenError, OSError, UnicodeError) as exc:
+        except (AssetGenError, OSError) as exc:
             self._set_error(str(exc))
             self._base_text = ""
             self._base_hash = ""
             self._set_text_silently("")
             self.validate_text()
             return
+        try:
+            text = raw_inventory.decode("utf-8")
+        except UnicodeDecodeError:
+            # Keep damaged bytes editable so the operator can repair them.
+            text = raw_inventory.decode("utf-8", errors="replace")
         self._base_text = text
         self._base_hash = base_hash
         self.conflict_expected_hash = None

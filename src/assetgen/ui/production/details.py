@@ -83,6 +83,7 @@ class AssetDetailsPane(QWidget):
     compare_requested = Signal()
     reference_navigate_requested = Signal(str)
     group_copy_requested = Signal(str, str)
+    revoke_requested = Signal()
 
     def __init__(
         self,
@@ -107,6 +108,7 @@ class AssetDetailsPane(QWidget):
         self._loading_prompt = False
         self._generate_intended = False
         self._approve_intended = False
+        self._revoke_intended = False
         self._compare_intended = False
         self._reference_entries: tuple[ReferenceEntry, ...] = ()
         self._reference_widgets: dict[str, dict[str, Any]] = {}
@@ -296,9 +298,15 @@ class AssetDetailsPane(QWidget):
         self.approve_button = QPushButton("Approve")
         self.approve_button.setObjectName("approveButton")
         self.approve_button.setToolTip("Approve the selected or latest attempt (A)")
+        self.revoke_button = QPushButton("Revoke approval")
+        self.revoke_button.setObjectName("revokeApprovalButton")
+        self.revoke_button.setToolTip(
+            "Revoke the active approval while retaining masters, exports, and external files"
+        )
         action_row.addWidget(self.generate_button)
         action_row.addWidget(self.compare_button)
         action_row.addWidget(self.approve_button)
+        action_row.addWidget(self.revoke_button)
         layout.addLayout(action_row)
         layout.addStretch(1)
 
@@ -308,6 +316,7 @@ class AssetDetailsPane(QWidget):
             self.use_inventory_prompt_button,
             self.generate_button,
             self.approve_button,
+            self.revoke_button,
         ):
             self._gate.register(target)
 
@@ -316,8 +325,10 @@ class AssetDetailsPane(QWidget):
         self._set_mutating_enabled(self.use_inventory_prompt_button, False)
         self._set_mutating_enabled(self.generate_button, False)
         self._set_mutating_enabled(self.approve_button, False)
+        self._set_mutating_enabled(self.revoke_button, False)
         self.generate_button.setEnabled(False)
         self.approve_button.setEnabled(False)
+        self.revoke_button.setEnabled(False)
         self.compare_button.setEnabled(False)
 
         self.generate_button.clicked.connect(
@@ -325,6 +336,9 @@ class AssetDetailsPane(QWidget):
         )
         self.approve_button.clicked.connect(
             lambda checked=False: self.approve_requested.emit()
+        )
+        self.revoke_button.clicked.connect(
+            lambda checked=False: self.revoke_requested.emit()
         )
         self.compare_button.clicked.connect(
             lambda checked=False: self.compare_requested.emit()
@@ -390,6 +404,7 @@ class AssetDetailsPane(QWidget):
     def _apply_action_states(self) -> None:
         self._set_mutating_enabled(self.generate_button, self._generate_intended)
         self._set_mutating_enabled(self.approve_button, self._approve_intended)
+        self._set_mutating_enabled(self.revoke_button, self._revoke_intended)
         self.compare_button.setEnabled(bool(self._compare_intended))
         for button in self._group_copy_buttons:
             self._set_mutating_enabled(button, True)
@@ -424,9 +439,24 @@ class AssetDetailsPane(QWidget):
             state = store.load_state(set_id)
             asset_state = state.asset_state(asset.id)
             status_text = "Approved" if asset_state.is_approved else "Pending"
+            self._revoke_intended = bool(asset_state.is_approved)
+            approval = asset_state.approval
+            if approval is not None:
+                self._gate.set_original_tooltip(
+                    self.revoke_button,
+                    f"Revoke approval of attempt {approval.attempt_number} for "
+                    f"{asset.id} while retaining masters, exports, and external files",
+                )
+            else:
+                self._gate.set_original_tooltip(
+                    self.revoke_button,
+                    "No active approval to revoke for this asset",
+                )
         except Exception:
             status_text = "Pending"
+            self._revoke_intended = False
         self.status_label.setText(f"Status: {status_text}")
+        self._apply_action_states()
 
         self._update_requirements(asset)
         self._refresh_references(store, set_id, asset)
@@ -459,6 +489,7 @@ class AssetDetailsPane(QWidget):
         self._asset = None
         self._has_override = False
         self._dirty = False
+        self._revoke_intended = False
         self._loading_prompt = True
         try:
             self.prompt_editor.clear()
@@ -854,6 +885,10 @@ class AssetDetailsPane(QWidget):
     def set_approve_enabled(self, enabled: bool) -> None:
         self._approve_intended = bool(enabled)
         self._set_mutating_enabled(self.approve_button, self._approve_intended)
+
+    def set_revoke_enabled(self, enabled: bool) -> None:
+        self._revoke_intended = bool(enabled)
+        self._set_mutating_enabled(self.revoke_button, self._revoke_intended)
 
     def set_compare_enabled(self, enabled: bool) -> None:
         self._compare_intended = bool(enabled)

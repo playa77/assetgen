@@ -11,6 +11,7 @@ from typing import Any
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QGroupBox,
@@ -35,6 +36,7 @@ from assetgen.integrations import (
     resolve_target_path,
     target_fingerprint,
 )
+from assetgen.integrations.exitwound.sync import ExitWoundSynchronizer
 from assetgen.project.settings import AppSettings
 from assetgen.project.store import ProjectStore
 from assetgen.ui.controllers import JobController, MutationGate
@@ -68,9 +70,9 @@ class SyncDialog(QDialog):
         mutation_gate: MutationGate | None = None,
         parent: QWidget | None = None,
         *,
-        adapter_id: str = GENERIC_FOLDER_ADAPTER_ID,
+        adapter_id: str | None = None,
         set_id: str | None = None,
-        exporter: GenericFolderExporter | None = None,
+        exporter: Any = None,
         target_service: TargetService | None = None,
         folder_chooser: FolderChooserFn | None = None,
         fingerprint: FingerprintFn | None = None,
@@ -82,9 +84,14 @@ class SyncDialog(QDialog):
         self.setMinimumWidth(680)
         self.store = store
         self.settings = settings
-        self.adapter_id = adapter_id
         config = store.load_config()
         self._set_id = set_id if set_id is not None else config.active_set
+        self.adapter_options = self._detect_adapter_options(config)
+        if adapter_id is None:
+            adapter_id = self._default_adapter_id(config)
+        elif adapter_id not in self.adapter_options:
+            self.adapter_options.append(adapter_id)
+        self.adapter_id = adapter_id
         self._owns_gate = mutation_gate is None
         self._gate = mutation_gate if mutation_gate is not None else MutationGate(self)
         self.mutation_gate = self._gate
@@ -93,10 +100,9 @@ class SyncDialog(QDialog):
             job_controller if job_controller is not None else JobController(self)
         )
         self._exporter = (
-            exporter
-            if exporter is not None
-            else GenericFolderExporter(store, adapter_id=adapter_id)
+            exporter if exporter is not None else self._make_exporter(adapter_id)
         )
+        self._exitwound_details: dict[str, Any] | None = None
         self._target_service = (
             target_service if target_service is not None else TargetService(settings)
         )
@@ -144,6 +150,26 @@ class SyncDialog(QDialog):
         self.set_label = QLabel(f"Set: {self._set_id}")
         self.set_label.setObjectName("syncSetLabel")
         layout.addWidget(self.set_label)
+
+        adapter_row = QHBoxLayout()
+        adapter_row.addWidget(QLabel("Export adapter:"))
+        self.adapter_selector = QComboBox()
+        self.adapter_selector.setObjectName("syncAdapterSelector")
+        self.adapter_selector.setAccessibleName("Export adapter")
+        labels = {
+            GENERIC_FOLDER_ADAPTER_ID: "Generic folder export",
+            "exitwound": "Exit Wound repository",
+        }
+        for option in self.adapter_options:
+            self.adapter_selector.addItem(
+                labels.get(option, option), option
+            )
+        index = self.adapter_selector.findData(self.adapter_id)
+        if index >= 0:
+            self.adapter_selector.setCurrentIndex(index)
+        adapter_row.addWidget(self.adapter_selector)
+        adapter_row.addStretch(1)
+        layout.addLayout(adapter_row)
 
         target_group = QGroupBox("External target folder")
         target_group.setObjectName("syncTargetGroup")
@@ -293,6 +319,9 @@ class SyncDialog(QDialog):
             lambda _checked=False: self.disconnect_target()
         )
         self.mirror_checkbox.toggled.connect(self._on_mirror_toggled)
+        self.adapter_selector.currentIndexChanged.connect(
+            self._on_adapter_changed
+        )
         self.allow_deletions_checkbox.toggled.connect(
             lambda _checked=False: self._update_controls()
         )
@@ -314,12 +343,76 @@ class SyncDialog(QDialog):
     # Properties
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _detect_adapter_options(config: Any) -> list[str]:
+        options = [GENERIC_FOLDER_ADAPTER_ID]
+        export_adapters = getattr(config, "export_adapters", None)
+        if isinstance(export_adapters, Mapping):
+            for key, value in export_adapters.items():
+                identifiers = []
+                if isinstance(key, str):
+                    identifiers.append(key)
+                if isinstance(value, Mapping):
+                    adapter_name = value.get("adapter_id")
+                    if isinstance(adapter_name, str):
+                        identifiers.append(adapter_name)
+                    if value.get("type") == "exitwound":
+                        identifiers.append("exitwound")
+                if "exitwound" in identifiers and "exitwound" not in options:
+                    options.append("exitwound")
+        return options
+
+    def _default_adapter_id(self, config: Any) -> str:
+        export_adapters = getattr(config, "export_adapters", None)
+        if isinstance(export_adapters, Mapping):
+            for key, value in export_adapters.items():
+                if isinstance(key, str) and key == "exitwound":
+                    return "exitwound"
+                if isinstance(value, Mapping) and (
+                    value.get("adapter_id") == "exitwound"
+                    or value.get("type") == "exitwound"
+                ):
+                    return "exitwound"
+        try:
+            path = self.store.paths.integration_file(self._set_id)
+            if path.is_file() and not path.is_symlink():
+                raw = read_json(path)
+                if isinstance(raw, Mapping):
+                    adapter = raw.get("adapter")
+                    if isinstance(adapter, Mapping) and adapter.get("id") == "exitwound":
+                        if "exitwound" not in self.adapter_options:
+                            self.adapter_options.append("exitwound")
+                        return "exitwound"
+        except Exception:
+            pass
+        return GENERIC_FOLDER_ADAPTER_ID
+
+    def _make_exporter(self, adapter_id: str) -> Any:
+        if adapter_id == "exitwound":
+            return ExitWoundSynchronizer(self.store)
+        return GenericFolderExporter(self.store, adapter_id=adapter_id)
+
+    def _on_adapter_changed(self, index: int) -> None:
+        if index < 0 or self._busy:
+            return
+        adapter_id = self.adapter_selector.itemData(index)
+        if not isinstance(adapter_id, str) or adapter_id == self.adapter_id:
+            return
+        self.adapter_id = adapter_id
+        self._exporter = self._make_exporter(adapter_id)
+        self._current_link = None
+        self._invalidate_preview(
+            f"Adapter changed to {adapter_id} — connect a target and preview."
+        )
+        self._refresh_target_from_service(initial=True)
+        self._update_controls()
+
     @property
     def job_controller(self) -> Any:
         return self._jobs
 
     @property
-    def exporter(self) -> GenericFolderExporter:
+    def exporter(self) -> Any:
         return self._exporter
 
     @property
@@ -530,6 +623,7 @@ class SyncDialog(QDialog):
         self._pending_plan = None
         self._pending_snapshot = None
         self._pending_confirmation = None
+        self._exitwound_details = None
         self._clear_allow_deletions()
         self._clear_error()
         if message:
@@ -561,6 +655,7 @@ class SyncDialog(QDialog):
         lines = [
             "Sync plan preview",
             f"Set: {plan.set_id}",
+            f"Adapter: {plan.target.adapter_id}",
             f"Target: {plan.target.root}",
             f"Target fingerprint: {plan.target.fingerprint}",
             (
@@ -598,7 +693,43 @@ class SyncDialog(QDialog):
                 )
         else:
             lines.append("Conflicts (0): none")
+        if isinstance(self._exporter, ExitWoundSynchronizer):
+            self._append_exitwound_preview(lines)
         self.preview_text.setPlainText("\n".join(lines))
+
+    def _append_exitwound_preview(self, lines: list[str]) -> None:
+        lines.append("Exit Wound synchronization plan details:")
+        details = self._exitwound_details
+        if not isinstance(details, dict):
+            lines.append("  Exit Wound register/figure details unavailable.")
+            return
+        registers = details.get("registers")
+        if isinstance(registers, dict):
+            lines.append("  Registers:")
+            for rel, info in sorted(registers.items()):
+                if isinstance(info, dict):
+                    lines.append(
+                        f"    {rel}: {info.get('action', 'absent')} "
+                        f"({info.get('entry_count', 0)} entries)"
+                    )
+        figures = details.get("figures")
+        if isinstance(figures, dict):
+            if figures:
+                lines.append("  Figure measurements:")
+                for asset_id, figure in sorted(figures.items()):
+                    if isinstance(figure, dict):
+                        rendered = ", ".join(
+                            f"{key}={value}"
+                            for key, value in sorted(figure.items())
+                        )
+                        lines.append(f"    {asset_id}: {rendered}")
+            else:
+                lines.append("  Figure measurements: none")
+        sources = details.get("source_destinations")
+        if isinstance(sources, dict) and sources:
+            lines.append("  Source provenance targets:")
+            for destination, source_path in sorted(sources.items()):
+                lines.append(f"    {destination} <- {source_path}")
 
     def preview_sync(self) -> SyncPlan | None:
         if self._busy:
@@ -612,7 +743,12 @@ class SyncDialog(QDialog):
             return None
         mirror = bool(self.mirror_checkbox.isChecked())
         try:
-            plan = self._exporter.preview(self._set_id, link, mirror=mirror)
+            if isinstance(self._exporter, ExitWoundSynchronizer):
+                plan = self._exporter.preview(
+                    self._set_id, link, mirror_incomplete=mirror
+                )
+            else:
+                plan = self._exporter.preview(self._set_id, link, mirror=mirror)
         except AssetGenError as exc:
             self._plan = None
             self._pending_plan = None
@@ -621,6 +757,16 @@ class SyncDialog(QDialog):
             self._show_error(str(exc))
             self._update_controls()
             return None
+        self._exitwound_details = None
+        if isinstance(self._exporter, ExitWoundSynchronizer):
+            try:
+                self._exitwound_details = self._exporter.plan_details(plan)
+            except AssetGenError as exc:
+                self._exitwound_details = {
+                    "registers": {},
+                    "figures": {},
+                    "details_error": str(exc),
+                }
         self._plan = plan
         self.last_error = None
         self.rollback_status = ""
@@ -1051,6 +1197,7 @@ class SyncDialog(QDialog):
             else "Connect target folder"
         )
         self.preview_button.setEnabled(link is not None and not busy)
+        self.adapter_selector.setEnabled(not busy)
         self.mirror_checkbox.setEnabled(not busy)
         self.allow_deletions_checkbox.setEnabled(not busy)
         self.cancel_button.setEnabled(not busy)

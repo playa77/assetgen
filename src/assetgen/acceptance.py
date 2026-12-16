@@ -393,6 +393,30 @@ def _generate_with_service(
     return service.generate(prepared, confirmation)
 
 
+def _dispose_qt_widgets(qapp: Any, *widgets: Any) -> None:
+    """Close and delete scenario-owned top-level Qt widgets deterministically."""
+
+    from PySide6.QtCore import QEvent
+
+    for widget in widgets:
+        if widget is None:
+            continue
+        try:
+            widget.close()
+        except Exception:
+            pass
+        try:
+            widget.deleteLater()
+        except Exception:
+            pass
+    if qapp is not None:
+        try:
+            qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            qapp.processEvents()
+        except Exception:
+            pass
+
+
 def _wait_until(
     qapp: Any,
     predicate: Callable[[], bool],
@@ -1012,40 +1036,65 @@ def _inventory_error_cases() -> list[dict[str, Any]]:
 def _scenario_inventory_validation(
     report_dir: Path, work_dir: Path, provider: Any, qapp: Any = None
 ) -> dict[str, Any]:
+    from assetgen.project.secrets import CredentialService
     from assetgen.ui.inventory.raw_editor import RawInventoryEditor
+    from assetgen.ui.launcher import ProjectLauncher
 
     artifact_path = report_dir / "artifacts" / "llm-inventory.txt"
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     artifact_path.write_text(LLM_INVENTORY_TEXT, encoding="utf-8")
 
-    groups = (
-        GroupDefinition(
-            id="environment",
-            display_name="Environment",
-            aliases=("environments",),
-            description="Backgrounds and locations.",
-        ),
-        GroupDefinition(
-            id="character/nika",
-            display_name="Nika",
-            aliases=("Nika Voss", "NIKA"),
-            description="Nika character assets.",
-        ),
+    settings = AppSettings.load(work_dir / "llm-project-settings.json")
+    launcher = ProjectLauncher(
+        settings,
+        credentials=CredentialService(env={}, keyring_backend=None),
     )
-    store = ProjectStore.create(
-        work_dir / "llm-inventory.assetgen", "LLM Inventory"
-    )
+    window = launcher.window
+    dialog = None
     editor = None
+    store = None
     try:
+        window.show()
+        if qapp is not None:
+            qapp.processEvents()
+        # Create the project through the real New-project LLM-text entry path:
+        # paste the text, validate/preview it, then create.
+        dialog = launcher.open_new_project_dialog()
+        llm_index = dialog.mode_combo.findData("llm")
+        assert llm_index >= 0
+        dialog.mode_combo.setCurrentIndex(llm_index)
+        dialog.llm_name_edit.setText("LLM Inventory")
+        dialog.llm_path_edit.setText(str(work_dir / "llm-inventory.assetgen"))
+        dialog.inventory_text_edit.setPlainText(LLM_INVENTORY_TEXT)
+        if qapp is not None:
+            qapp.processEvents()
+        assert not dialog.create_button.isEnabled()  # preview required first
+        dialog.validate_inventory_button.click()
+        if qapp is not None:
+            qapp.processEvents()
+        assert dialog._preview_valid is True
+        assert "Valid" in dialog.validation_summary_label.text()
+        assert "BG01" in dialog.preview_text.toPlainText()
+        assert dialog.create_button.isEnabled()
+        dialog.create_button.click()
+        if qapp is not None:
+            qapp.processEvents()
+        assert dialog.last_error is None
+        assert launcher.store is not None
+        store = launcher.store
         inventory = InventoryService(store)
-        for group in groups:
-            inventory.upsert_group(group, store.config_hash())
-        editor = RawInventoryEditor(store)
-
         config = store.load_config()
+        assert {group.id for group in config.groups} == {
+            "environment",
+            "character/nika",
+        }
         valid_result = parse_inventory(LLM_INVENTORY_TEXT, groups=config.groups)
         assert valid_result.diagnostics == ()
         assert [asset.id for asset in valid_result.assets] == ["BG01", "CH-NI"]
+        assert store.paths.inventory.read_text(encoding="utf-8") == write_inventory(
+            valid_result.assets
+        )
+        editor = RawInventoryEditor(store)
         expected_canonical = write_inventory(valid_result.assets)
 
         # Paste the valid LLM-authored inventory into the production raw editor.
@@ -1142,6 +1191,7 @@ def _scenario_inventory_validation(
         return {
             "artifact_path": str(artifact_path),
             "project_path": str(store.root),
+            "entry_path": "launcher-new-llm-text",
             "assets": [asset.id for asset in reparsed.assets],
             "cases": cases,
             "diagnostic_classes_covered": len(
@@ -1155,13 +1205,11 @@ def _scenario_inventory_validation(
             "final_canonical_sha256": store.inventory_hash(),
         }
     finally:
-        if editor is not None:
-            try:
-                editor.close()
-                editor.deleteLater()
-            except Exception:
-                pass
-        store.close()
+        try:
+            launcher.close_project()
+        except Exception:
+            pass
+        _dispose_qt_widgets(qapp, editor, dialog, window)
 
 
 # ---------------------------------------------------------------------------
@@ -1908,13 +1956,86 @@ def _verify_import(
     document_path: Path | None,
     *,
     expect_legacy: bool,
+    qapp: Any = None,
 ) -> dict[str, Any]:
+    from PySide6.QtWidgets import QApplication
+
+    from assetgen.project.secrets import CredentialService
+    from assetgen.project.settings import AppSettings
+    from assetgen.ui.launcher import ProjectLauncher
+
+    if qapp is None:
+        qapp = QApplication.instance()
+    if qapp is None:
+        raise AssertionError("import acceptance requires a QApplication")
     before = _tree_manifest(source)
-    importer = ExitWoundImporter()
-    plan = importer.plan(source, document_path, destination)
-    assert plan.issues == (), [issue.to_dict() for issue in plan.issues]
-    assert plan.can_execute is True
-    report = importer.execute(plan, plan.plan_hash)
+    settings_path = destination.parent / f"{destination.stem}-import-settings.json"
+    settings = AppSettings.load(settings_path)
+    launcher = ProjectLauncher(
+        settings,
+        credentials=CredentialService(env={}, keyring_backend=None),
+        import_source_chooser=lambda: source,
+        import_document_chooser=lambda: document_path,
+        import_destination_chooser=lambda: destination,
+    )
+    window = launcher.window
+    wizard = None
+    try:
+        window.show()
+        qapp.processEvents()
+        launcher.import_project_button.click()
+        qapp.processEvents()
+        wizard = launcher.import_wizard
+        assert wizard is not None
+        wizard.browse_source_button.click()
+        wizard.browse_document_button.click()
+        wizard.browse_destination_button.click()
+        qapp.processEvents()
+        assert wizard.source_edit.text() == str(source)
+        if document_path is not None:
+            assert wizard.document_edit.text() == str(document_path)
+        assert wizard.destination_edit.text() == str(destination)
+        wizard.analyze_button.click()
+        _wait_until(
+            qapp,
+            lambda: wizard.current_plan is not None
+            or wizard.last_error is not None,
+            description="Exit Wound import analysis",
+        )
+        plan = wizard.current_plan
+        assert plan is not None, wizard.error_label.text()
+        assert plan.issues == (), [issue.to_dict() for issue in plan.issues]
+        assert plan.can_execute is True
+        assert launcher.store is None
+        wizard.confirm_checkbox.setChecked(True)
+        wizard.execute_button.click()
+        _wait_until(
+            qapp,
+            lambda: (
+                wizard.last_report is not None
+                and launcher.store is not None
+                and not wizard.busy
+            )
+            or wizard.last_error is not None,
+            timeout=15.0,
+            description="Exit Wound import commit through the launcher",
+        )
+        assert wizard.last_error is None, wizard.error_label.text()
+        report = wizard.last_report
+        assert report is not None
+        assert wizard.source_unchanged is True
+        source_ui_unchanged = wizard.source_unchanged
+        assert launcher.store is not None
+        assert Path(launcher.store.root).resolve(strict=False) == destination.resolve(
+            strict=False
+        )
+    finally:
+        try:
+            launcher.close_project()
+        except Exception:
+            pass
+        _dispose_qt_widgets(qapp, wizard, window)
+
     after = _tree_manifest(source)
     assert after == before
     assert report.issues == (), [issue.to_dict() for issue in report.issues]
@@ -1970,6 +2091,7 @@ def _verify_import(
         "copied_files_verified": copied_verified,
         "copied_hashes_verified": copied_verified,
         "source_manifest_unchanged": after == before,
+        "source_ui_unchanged": source_ui_unchanged,
         "secret_absent": secret_absent,
         "legacy_skipped_codes": sorted(
             {item.get("code", "") for item in skipped}
@@ -1988,6 +2110,7 @@ def _scenario_exitwound_import(
         work_dir / "ImportedCurrent.assetgen",
         document_path,
         expect_legacy=False,
+        qapp=qapp,
     )
     # Confirm imported attempts, images, approvals, and prompt overrides exist.
     current_store = ProjectStore.open(
@@ -2025,6 +2148,7 @@ def _scenario_exitwound_import(
         work_dir / "ImportedLegacy.assetgen",
         legacy_doc,
         expect_legacy=True,
+        qapp=qapp,
     )
     legacy_store = ProjectStore.open(
         work_dir / "ImportedLegacy.assetgen", writable=False
@@ -2183,7 +2307,11 @@ def _close_during_call_details(
             timeout=5.0,
             description="provider call to enter hold",
         )
-        return settings, window, workspace, controller, calls_before
+        extra_widgets = (
+            getattr(controller, "last_model_picker", None),
+            getattr(controller, "last_generation_dialog", None),
+        )
+        return settings, window, workspace, controller, calls_before, extra_widgets
 
     wait_details: dict[str, Any]
     auto_details: dict[str, Any]
@@ -2191,9 +2319,10 @@ def _close_during_call_details(
 
     # ---- Wait path ----
     settings = window = workspace = controller = None
+    extra_widgets: tuple[Any, ...] = ()
     try:
-        settings, window, workspace, controller, calls_before = start_blocked(
-            "HERO-B", "close-wait-settings.json"
+        settings, window, workspace, controller, calls_before, extra_widgets = (
+            start_blocked("HERO-B", "close-wait-settings.json")
         )
         window.show()
         qapp.processEvents()
@@ -2253,29 +2382,23 @@ def _close_during_call_details(
         qapp.processEvents()
         assert not window.isVisible()
         workspace.close()
+        _dispose_qt_widgets(qapp, window, workspace, *extra_widgets)
         workspace = None
         window = None
+        extra_widgets = ()
     finally:
         provider.release_call()
         provider.cancel_hold()
-        if window is not None:
-            try:
-                window.close()
-                qapp.processEvents()
-            except Exception:
-                pass
-        if workspace is not None:
-            try:
-                workspace.close()
-            except Exception:
-                pass
+        if window is not None or workspace is not None:
+            _dispose_qt_widgets(qapp, window, workspace, *extra_widgets)
 
     # ---- Auto-close after current call path ----
     cancelled_events: list[tuple[str, str]] = []
     settings = window = workspace = controller = None
+    extra_widgets = ()
     try:
-        settings, window, workspace, controller, calls_before = start_blocked(
-            "HERO-C", "close-after-settings.json"
+        settings, window, workspace, controller, calls_before, extra_widgets = (
+            start_blocked("HERO-C", "close-after-settings.json")
         )
         controller.generation_cancelled.connect(
             lambda set_id, asset_id: cancelled_events.append((set_id, asset_id))
@@ -2318,22 +2441,15 @@ def _close_during_call_details(
             "closed_after_current_call": True,
         }
         workspace.close()
+        _dispose_qt_widgets(qapp, window, workspace, *extra_widgets)
         workspace = None
         window = None
+        extra_widgets = ()
     finally:
         provider.release_call()
         provider.cancel_hold()
-        if window is not None:
-            try:
-                window.close()
-                qapp.processEvents()
-            except Exception:
-                pass
-        if workspace is not None:
-            try:
-                workspace.close()
-            except Exception:
-                pass
+        if window is not None or workspace is not None:
+            _dispose_qt_widgets(qapp, window, workspace, *extra_widgets)
 
     # ---- Reopen/restart: no duplicate provider call is replayed ----
     project_root = store.root
@@ -2373,6 +2489,7 @@ def _close_during_call_details(
             workspace2.close()
         except Exception:
             pass
+        _dispose_qt_widgets(qapp, workspace2)
         reopened.close()
 
     return {
@@ -3430,8 +3547,7 @@ def _scenario_lossless_export_sync(
             rollback_failure_recorded = True
             rollback_failure_displayed = True
         finally:
-            dialog.close()
-            qapp.processEvents()
+            _dispose_qt_widgets(qapp, dialog)
 
         # Confirm and apply the mirror deletion sync after the rolled-back attempt.
         final_plan = exporter.preview("original", link, mirror=True)
@@ -3510,7 +3626,7 @@ def _scenario_workspace_restore(
     from PySide6.QtGui import QPalette
 
     from assetgen.project.secrets import CredentialService
-    from assetgen.ui.main_window import MainWindow
+    from assetgen.ui.launcher import ProjectLauncher
     from assetgen.ui.production.workspace import (
         WORKSPACE_STATE_KEY,
         ProductionWorkspace,
@@ -3530,7 +3646,10 @@ def _scenario_workspace_restore(
     project_root = store.root
     settings_path = work_dir / "settings.json"
     initial_theme = ThemeManager.current_mode()
-    window = workspace = reopened_store = restored_window = reopened_workspace = None
+    launcher = None
+    launcher2 = None
+    window = None
+    restored_window = None
     try:
         approvals = ApprovalService(store)
         working = WorkingRepository(store)
@@ -3541,29 +3660,57 @@ def _scenario_workspace_restore(
         approvals.approve("original", "C", 1, actor="Operator")
         working_prompt = "Persisted working prompt B"
         working.save_prompt_override("original", "B", working_prompt)
+        store.close()
+        store = None
 
+        model_id = RecordingImageProvider().list_models()[0].id
         settings = AppSettings.load(settings_path)
-        settings.recent_projects = [str(project_root)]
+        settings.model_id = model_id
         settings.save()
 
-        window = MainWindow(
-            settings=settings,
+        launcher = ProjectLauncher(
+            settings,
             credentials=CredentialService(env={}, keyring_backend=None),
+            provider_factory=lambda: RecordingImageProvider(),
         )
+        window = launcher.window
         window.resize(1110, 760)
         window.move(33, 44)
         window.set_theme("dark")
         window.show()
         qapp.processEvents()
-
-        workspace = ProductionWorkspace(
-            store=store,
-            settings=settings,
-            mutation_gate=window.mutation_gate,
-        )
-        workspace.resize(1200, 760)
-        workspace.show()
+        opened = launcher.open_project(project_root)
+        assert opened.writable
         qapp.processEvents()
+        assert window.current_destination == "Production"
+        assert isinstance(window.production_workspace, ProductionWorkspace)
+        workspace = window.production_workspace
+        assert workspace.store is opened
+        controller = window.production_controller
+        assert controller is not None
+        assert controller.chosen_model_id == model_id
+        assert window.model_label.text() == f"Model: {model_id}"
+        assert "No model chosen" not in window.model_label.text()
+        assert "Approved: 2/3" in window.progress_label.text()
+
+        # Create and switch sets through the real Project workspace and the
+        # persistent top-bar selector, then return to the original set.
+        created = window.project_workspace.set_manager.create_empty_set("Backup")
+        assert created is not None and created.set_id == "backup"
+        qapp.processEvents()
+        assert window.set_selector.count() == 2
+        backup_index = window.set_selector.findData("backup")
+        assert backup_index >= 0
+        window.set_selector.setCurrentIndex(backup_index)
+        qapp.processEvents()
+        assert opened.load_config().active_set == "backup"
+        assert workspace.active_set_id == "backup"
+        original_index = window.set_selector.findData("original")
+        assert original_index >= 0
+        window.set_selector.setCurrentIndex(original_index)
+        qapp.processEvents()
+        assert opened.load_config().active_set == "original"
+        assert workspace.active_set_id == "original"
 
         assert workspace.select_asset("B") is True
         assert workspace.select_attempt(1) is True
@@ -3584,11 +3731,21 @@ def _scenario_workspace_restore(
         qapp.processEvents()
         width = workspace.splitter.width()
         assert width > 0
-        requested = [width // 4, width // 2, width - width // 4 - width // 2]
+        # Respect the embedded pane minimum-size hints while choosing a
+        # layout distinct from the default split.
+        requested = [300, 594, max(120, width - 300 - 594)]
         workspace.set_pane_sizes(requested)
         qapp.processEvents()
         pane_sizes = list(workspace.pane_sizes())
         assert len(pane_sizes) == 3 and all(size > 0 for size in pane_sizes)
+
+        # Viewer/comparison preferences persist with the workspace state.
+        controller.set_viewer_background("dark")
+        controller.viewer.canvas.set_zoom(1.75)
+        controller.comparison.set_mode("divider")
+        qapp.processEvents()
+        assert workspace.viewer_preferences()["viewer_background"] == "dark"
+        assert workspace.viewer_preferences()["comparison_mode"] == "divider"
         assert workspace.selected_asset_id == "B"
         assert workspace.selected_attempt_number == 1
         workspace.persist_state()
@@ -3602,32 +3759,35 @@ def _scenario_workspace_restore(
         )
         window.close()
         qapp.processEvents()
-        workspace.close()
-        qapp.processEvents()
+        assert launcher.store is None
         window = None
-        workspace = None
+        launcher = None
 
         saved = AppSettings.load(settings_path)
         assert saved.theme == "dark"
         assert WORKSPACE_STATE_KEY in saved.window_state
         assert saved.window_state["width"] == original_geometry[0]
         assert saved.window_state["height"] == original_geometry[1]
+        assert saved.window_state["last_open_project"] == str(
+            project_root.resolve(strict=False)
+        )
         assert saved.recent_projects == [str(project_root)]
 
-        store.close()
-        reopened_store = ProjectStore.open(
-            Path(saved.recent_projects[0]), writable=True
-        )
-        assert reopened_store.load_config().active_set == "original"
-        assert WorkingRepository(reopened_store).working_prompt(
-            "original", "B"
-        ) == working_prompt
-
-        restored_window = MainWindow(
-            settings=saved,
+        # Relaunch the real application shell: the last project opens
+        # automatically, the saved model is restored, and workspace state is
+        # reapplied without any network call.
+        launcher2 = ProjectLauncher(
+            saved,
             credentials=CredentialService(env={}, keyring_backend=None),
+            provider_factory=lambda: RecordingImageProvider(),
         )
+        restored_window = launcher2.window
+        reopened_store = launcher2.store
+        assert reopened_store is not None
+        restored_window.show()
         qapp.processEvents()
+        qapp.processEvents()
+        assert restored_window.current_destination == "Production"
         assert restored_window.width() == original_geometry[0]
         assert restored_window.height() == original_geometry[1]
         assert restored_window.x() == original_geometry[2]
@@ -3637,13 +3797,24 @@ def _scenario_workspace_restore(
         assert qapp.palette().color(QPalette.ColorRole.Window).name().lower() == (
             DARK_THEME["surface"].lower()
         )
-
-        reopened_workspace = ProductionWorkspace(
-            store=reopened_store, settings=saved
+        assert reopened_store.load_config().active_set == "original"
+        assert {item.id for item in reopened_store.load_config().groups} == set()
+        reopened_workspace = restored_window.production_workspace
+        assert isinstance(reopened_workspace, ProductionWorkspace)
+        assert reopened_workspace.store is reopened_store
+        restored_controller = restored_window.production_controller
+        assert restored_controller is not None
+        assert restored_controller.chosen_model_id == model_id
+        assert restored_window.model_label.text() == f"Model: {model_id}"
+        assert restored_window.set_selector.count() == 2
+        assert (
+            restored_window.set_selector.currentData() == "original"
         )
-        reopened_workspace.resize(1200, 760)
-        reopened_workspace.show()
-        qapp.processEvents()
+        assert "Approved: 2/3" in restored_window.progress_label.text()
+        assert "Project cost:" in restored_window.project_cost_label.text()
+        assert restored_window.project_workspace.tabs.count() == 4
+        assert restored_window.project_workspace.activity_table.rowCount() > 0
+
         assert reopened_workspace.active_set_id == "original"
         assert reopened_workspace.selected_asset_id == "B"
         assert reopened_workspace.selected_attempt_number == 1
@@ -3657,15 +3828,31 @@ def _scenario_workspace_restore(
         )
         assert reopened_workspace.browser.presentation == "grid"
         assert list(reopened_workspace.pane_sizes()) == pane_sizes
+        assert restored_controller.viewer.canvas.background_mode == "dark"
+        assert abs(restored_controller.viewer.canvas.zoom_factor - 1.75) < 1e-6
+        assert restored_controller.comparison.mode == "divider"
 
         return {
             "project_root": str(project_root),
             "settings_path": str(settings_path),
             "restored": True,
+            "relaunch_via_launcher": True,
+            "entry_path": "launcher-restore-last-project",
             "active_set": reopened_workspace.active_set_id,
+            "set_ids": sorted(
+                item.set_id for item in SetService(reopened_store).summaries()
+            ),
             "selected_asset_id": reopened_workspace.selected_asset_id,
             "selected_attempt_number": reopened_workspace.selected_attempt_number,
             "working_prompt": reopened_workspace.details.prompt_editor.toPlainText(),
+            "model_id": restored_controller.chosen_model_id,
+            "top_bar": {
+                "model": restored_window.model_label.text(),
+                "progress": restored_window.progress_label.text(),
+                "project_cost": restored_window.project_cost_label.text(),
+                "activity": restored_window.activity_label.text(),
+            },
+            "viewer_preferences": reopened_workspace.viewer_preferences(),
             "filters": {
                 "search": reopened_workspace.browser.search_edit.text(),
                 "status": reopened_workspace.browser.status_combo.currentData(),
@@ -3680,20 +3867,18 @@ def _scenario_workspace_restore(
             "recent_projects": saved.recent_projects,
         }
     finally:
-        for widget in (reopened_workspace, restored_window, workspace, window):
-            if widget is not None:
+        for item in (launcher2, launcher):
+            if item is not None:
                 try:
-                    widget.close()
+                    item.close_project()
                 except Exception:
                     pass
-        if qapp is not None:
+        _dispose_qt_widgets(qapp, restored_window, window)
+        if store is not None:
             try:
-                qapp.processEvents()
+                store.close()
             except Exception:
                 pass
-        if reopened_store is not None:
-            reopened_store.close()
-        store.close()
         try:
             ThemeManager.apply(initial_theme)
             if qapp is not None:
@@ -3708,23 +3893,8 @@ def _scenario_workspace_restore(
 
 
 def _isolated_config_root(work_dir: Path) -> tuple[Path, str]:
-    env_xdg = os.environ.get("XDG_CONFIG_HOME")
-    if env_xdg:
-        candidate = Path(env_xdg).expanduser()
-        if candidate.is_absolute():
-            try:
-                resolved = candidate.resolve(strict=False)
-                # Never write into the user's real ~/.config tree.  An
-                # explicit XDG_CONFIG_HOME elsewhere (for example a test or
-                # packaged-run temporary sandbox) is treated as isolated.
-                real_config = (Path.home() / ".config").resolve(strict=False)
-                inside_real_config = resolved == real_config or resolved.is_relative_to(
-                    real_config
-                )
-            except OSError:
-                inside_real_config = True
-            if not inside_real_config:
-                return resolved, "ambient_isolated_xdg"
+    # Acceptance always stays inside the report/work sandbox; never reuse an
+    # ambient XDG_CONFIG_HOME even when it points outside the real ~/.config.
     return (work_dir / "isolated-config").resolve(), "report_isolated_config"
 
 

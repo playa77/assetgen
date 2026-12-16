@@ -42,20 +42,46 @@ relative POSIX paths matching the chosen format, and group IDs must exist in
 
 ## Desktop usage
 
-Launch the desktop shell with `assetgen` (or `assetgen gui`). The shell provides
-four workspaces:
+Launch the desktop shell with `assetgen` (or `assetgen gui`). The project
+launcher lands on a recent-projects screen with **New**, **Open**, and
+**Import**:
 
-- **Production** — searchable/filterable asset browser, viewer with filmstrip
-  and comparison, asset details, autosaved per-set working prompt, model
-  picker, preflight/generation confirmation, and approval actions.
+- **New** opens a chooser with three entry paths: a blank project, a built-in
+  or user template from the template picker, or LLM-authored inventory text
+  pasted or loaded from a file. LLM text must be validated and previewed before
+  the project is created; the preview lists parsed assets and refuses invalid
+  text. Group IDs referenced by the inventory are added to the new project.
+- **Open** opens an existing project. If another AssetGen window holds the
+  writer lock, the project opens read-only with every mutating action disabled.
+- **Import** opens the Exit Wound import wizard even when no project is open;
+  a committed import becomes the active project in the shell.
+- The last-open project, chosen model, active set, selection, prompt, filters,
+  pane layout, viewer preferences, theme, and window geometry persist and are
+  restored on relaunch. If the last project is locked or unavailable, the
+  launcher falls back to the landing screen with a readable error.
+
+The shell embeds the four real workspaces behind a persistent top bar showing
+the active set selector, approved/total progress, the chosen model (or “No
+model chosen”), generation activity, session cost, and known project cost:
+
+- **Production** — searchable/filterable asset browser, viewer with filmstrip,
+  alpha backgrounds and zoom, comparison, asset details, autosaved per-set
+  working prompt, model picker, preflight/generation confirmation, approval,
+  approval revocation with confirmation, queued-generation cancellation, and
+  missing-reference group copy with preview/plan hash confirmation.
 - **Review** — reviewer queue, attempt selection, second-review assignment,
-  attributed approval, and committed review history.
+  attributed approval and revocation, and committed review history.
 - **Inventory** — structured and raw inventory editing, line-level validation
   diagnostics, dependency navigation, groups, history restoration, and reusable
-  templates.
-- **Project** — sets (create/switch/delete with destructive confirmations),
-  progress and cost statistics, Exit Wound import wizard, export and sync
-  preview with conflicts and mirror-deletion confirmation.
+  templates. The raw editor can repair an externally damaged stored inventory
+  by saving a validated complete replacement while preserving history/events.
+- **Project** — tabs for sets (create/switch/delete with destructive
+  confirmations), progress and cost statistics, project activity from the event
+  log, and settings (project rename and external viewer command); plus Exit
+  Wound import, external export/sync preview with conflicts and mirror-deletion
+  confirmation, approved zip export with verified manifest, and opening the
+  internal exports folder. Imported Exit Wound projects automatically use the
+  Exit Wound synchronizer with register and figure-measurement preview details.
 
 The bundled theme uses neutral stone/charcoal surfaces with muted sage accents
 in both light and dark modes. Approved imagery remains the visual focus. There
@@ -67,8 +93,8 @@ synchronize.
 
 Project metadata never contains an API key. OpenRouter credentials come from
 the environment, an optional operating-system keyring, or a hidden per-session
-field; application settings live outside projects in the platform config
-directory.
+field on the Project page; application settings live outside projects in the
+platform config directory.
 
 ## Command-line interface
 
@@ -177,38 +203,48 @@ The bundle entry point is `assetgen.cli` (also runnable through
 keyring backends, Pillow codecs, platformdirs, and PySide6 runtime modules,
 and excludes tests and caches. Acceptance scenario 9 records whether the run is
 source or frozen (`runtime.frozen`, executable path), verifies first-run
-configuration creation under the isolated config root with owner-only
-permissions and no secrets, and verifies runtime imports are available.
+configuration creation under the isolated config root inside the report sandbox
+with owner-only permissions and no secrets, and verifies runtime imports are
+available.
 
 `build/` and `dist/` are git-ignored build artifacts; do not commit them. The
-packaged acceptance run writes only under the isolated temporary XDG
-directories/report directory and never touches the source checkout or real
-home configuration. See [`docs/development.md`](docs/development.md) for bundle
+packaged acceptance run writes only under the report sandbox and temporary
+directories and never touches the source checkout or the ambient XDG/HOME
+configuration. See [`docs/development.md`](docs/development.md) for bundle
 notes and known optional PyInstaller warnings.
 
 ## Review and workspace overview
 
 - **Production** stores the open project, active set, selected asset/attempt,
-  filters, pane sizes, theme, and viewer preferences as they change. Attempt
-  images, prompts, and metadata are immutable after completion; approval uses
-  only an attempt's first image and exports it losslessly (PNG/WebP pixel
-  equality).
+  filters, pane sizes, viewer background/zoom/comparison preferences, theme,
+  and window geometry with debounced writes flushed on focus loss/close.
+  Attempt images, prompts, and metadata are immutable after completion;
+  approval uses only an attempt's first image and exports it losslessly
+  (PNG/WebP pixel equality). Revocation requires confirmation naming the asset
+  and attempt and retains masters, exports, and external files; queued calls
+  can be cancelled before they start, while a running call is never falsely
+  described as cancelled.
 - **Review** requests a second review without revoking the active approval,
   records reviewer-attributed approval/revocation events, and displays them in
   a committed-event history model (reviewer, attempt, previous approval,
   master/export hashes, timestamp, note) that survives close/reopen.
 - **Inventory** keeps canonical text history, validates every mutation against
-  the current project groups, and refuses stale-hash edits.
+  the current project groups, and refuses stale-hash edits, while allowing an
+  explicitly validated whole-text replacement to repair an externally damaged
+  stored inventory.
 - **Project sets** are isolated: a new empty set has no attempts, approvals,
   exports, prompt overrides, or cross-set references. Group copy copies only
   approved assets into new destination attempts with `copied_from` provenance
-  and verified hashes; group redo clears approvals for the active group while
-  retaining attempts and other sets.
+  and verified hashes; missing-reference group copy is previewed, confirmed by
+  plan hash, and refreshes the details/references view. Group redo clears
+  approvals for the active group while retaining attempts and other sets.
 - **Export/sync** previews exact creates/updates/retains/deletes, stops on
   external hash conflicts without overwriting, requires explicit deletion
   scope for mirror sync, and rolls back the whole target transaction and
   project metadata on a commit-boundary failure (the UI displays the terminal
-  failure and verified rollback state).
+  failure and verified rollback state). Imported Exit Wound projects default to
+  the Exit Wound synchronizer with register/figure preview details; approved
+  exports can also be written to a verified zip with a plain-text manifest.
 
 Live OpenRouter visual review remains a separate, explicit operator-approved
 manual verification step with an explicitly chosen model and paid-call

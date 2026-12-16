@@ -82,6 +82,7 @@ class ProductionController(QObject):
     generation_failed = Signal(str, str, object)
     generation_cancelled = Signal(str, str)
     approval_completed = Signal(str, str, object)
+    approval_revoked = Signal(str, str, object)
     comparison_offered = Signal(str, int, int)
     comparison_opened = Signal(str, int)
     image_selected = Signal(str, int, int)
@@ -110,6 +111,7 @@ class ProductionController(QObject):
         approval_dialog_factory: Any = None,
         provider_factory: Any = None,
         external_launcher: Any = None,
+        confirm: Any = None,
     ) -> None:
         super().__init__()
         if not isinstance(store, ProjectStore):
@@ -161,9 +163,14 @@ class ProductionController(QObject):
         )
         self._approval_dialog_factory = approval_dialog_factory or ApprovalDialog
         self._external_launcher = external_launcher or launch_external_viewer
+        self.confirm = confirm or self._default_confirm
+        self.last_revoke_confirmation_text: str | None = None
 
         self._chosen_model: ModelInfo | None = None
-        self._chosen_model_id: str | None = None
+        self._chosen_model_id: str | None = (
+            settings.model_id if settings is not None else None
+        )
+        self._applying_viewer_preferences = False
         self._jobs_by_id: dict[JobId, _GenerationJob] = {}
         self._asset_jobs: dict[tuple[str, str], JobId] = {}
         self._status_hidden = False
@@ -193,10 +200,56 @@ class ProductionController(QObject):
             lambda path: self.open_externally(Path(path))
         )
         self.comparison.image_selected.connect(self._on_comparison_image_selected)
+        self.viewer.background_changed.connect(self._on_viewer_background_changed)
+        self.viewer.canvas.zoom_changed.connect(self._on_viewer_zoom_changed)
+        self.comparison.mode_changed.connect(self._on_comparison_mode_changed)
         self.job_controller.job_cancelled.connect(self._on_job_cancelled)
+        self.job_controller.job_started.connect(self._on_job_started)
         self.job_controller.busy_changed.connect(self._on_jobs_busy)
         if self.workspace is not None:
             self._attach_workspace(self.workspace)
+
+    def dispose(self) -> None:
+        """Detach from shared controllers before this project shell is replaced."""
+
+        try:
+            self.job_controller.job_cancelled.disconnect(self._on_job_cancelled)
+        except Exception:
+            pass
+        try:
+            self.job_controller.job_started.disconnect(self._on_job_started)
+        except Exception:
+            pass
+        try:
+            self.job_controller.busy_changed.disconnect(self._on_jobs_busy)
+        except Exception:
+            pass
+        workspace = self.workspace
+        self.workspace = None
+        if workspace is not None:
+            for signal, slot in (
+                (getattr(workspace, "generate_requested", None), self._on_generate_requested),
+                (getattr(workspace, "approve_requested", None), self._on_approve_requested_signal),
+                (getattr(workspace, "revoke_requested", None), self._on_revoke_requested_signal),
+                (getattr(workspace, "cancel_queued_requested", None), self._on_cancel_queued_requested),
+                (getattr(workspace, "compare_requested", None), self.open_comparison),
+                (getattr(workspace, "asset_selected", None), self._on_asset_selected),
+                (getattr(workspace, "next_requested", None), self._on_next_requested),
+            ):
+                if signal is not None and slot is not None:
+                    try:
+                        signal.disconnect(slot)
+                    except Exception:
+                        pass
+        try:
+            self.viewer.close()
+        except Exception:
+            pass
+        try:
+            self.comparison.close()
+        except Exception:
+            pass
+        self.deleteLater()
 
     # ------------------------------------------------------------------
     # Center panel and workspace integration
@@ -244,9 +297,15 @@ class ProductionController(QObject):
             placeholder.setVisible(False)
         workspace.generate_requested.connect(self._on_generate_requested)
         workspace.approve_requested.connect(self._on_approve_requested_signal)
+        workspace.revoke_requested.connect(self._on_revoke_requested_signal)
+        workspace.cancel_queued_requested.connect(
+            self._on_cancel_queued_requested
+        )
         workspace.compare_requested.connect(self.open_comparison)
         workspace.asset_selected.connect(self._on_asset_selected)
         workspace.next_requested.connect(self._on_next_requested)
+        if hasattr(workspace, "set_loaded"):
+            workspace.set_loaded.connect(self._on_workspace_set_loaded)
         menu = getattr(workspace, "production_menu", None)
         toolbar = getattr(workspace, "toolbar", None)
         if menu is not None and self.choose_model_action not in menu.actions():
@@ -258,6 +317,92 @@ class ProductionController(QObject):
         selected = getattr(workspace, "selected_asset_id", None)
         if selected:
             self._on_asset_selected(selected)
+        self._apply_workspace_viewer_preferences()
+        self._sync_queue_controls()
+
+    def _default_confirm(self, message: str) -> bool:
+        from PySide6.QtWidgets import QMessageBox
+
+        parent = self.window if self.window is not None else None
+        result = QMessageBox.question(
+            parent,
+            "AssetGen",
+            message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return result == QMessageBox.StandardButton.Yes
+
+    def _on_workspace_set_loaded(self, _set_id: str) -> None:
+        self._apply_workspace_viewer_preferences()
+
+    def _apply_workspace_viewer_preferences(self) -> None:
+        if self.workspace is None:
+            return
+        getter = getattr(self.workspace, "viewer_preferences", None)
+        if not callable(getter):
+            return
+        try:
+            prefs = getter()
+        except Exception:
+            prefs = {}
+        if not isinstance(prefs, dict):
+            return
+        self._applying_viewer_preferences = True
+        try:
+            mode = prefs.get("viewer_background")
+            if isinstance(mode, str):
+                self.set_viewer_background(mode)
+            zoom = prefs.get("viewer_zoom")
+            if isinstance(zoom, (int, float)) and not isinstance(zoom, bool):
+                try:
+                    self.viewer.canvas.set_zoom(float(zoom), emit=False)
+                except ValueError:
+                    pass
+            comparison_mode = prefs.get("comparison_mode")
+            if isinstance(comparison_mode, str):
+                try:
+                    self.comparison.set_mode(comparison_mode)
+                except ValueError:
+                    pass
+        finally:
+            self._applying_viewer_preferences = False
+
+    def _on_viewer_background_changed(self, mode: str) -> None:
+        for canvas in self.comparison.canvases():
+            canvas.set_background_mode(mode)
+        if self._applying_viewer_preferences:
+            return
+        if self.workspace is not None and hasattr(
+            self.workspace, "set_viewer_preferences"
+        ):
+            self.workspace.set_viewer_preferences(background=mode)
+
+    def _on_viewer_zoom_changed(self, scale: float) -> None:
+        if self._applying_viewer_preferences:
+            return
+        if self.workspace is not None and hasattr(
+            self.workspace, "set_viewer_preferences"
+        ):
+            self.workspace.set_viewer_preferences(zoom=float(scale))
+
+    def _on_comparison_mode_changed(self, mode: str) -> None:
+        if self._applying_viewer_preferences:
+            return
+        if self.workspace is not None and hasattr(
+            self.workspace, "set_viewer_preferences"
+        ):
+            self.workspace.set_viewer_preferences(comparison_mode=mode)
+
+    def _sync_queue_controls(self) -> None:
+        if self.workspace is None:
+            return
+        setter = getattr(self.workspace, "set_queued_generation_count", None)
+        if callable(setter):
+            setter(self.queued_generation_count)
+
+    def _on_job_started(self, _job_id: JobId) -> None:
+        self._sync_queue_controls()
 
     def _on_next_requested(self) -> None:
         selected = self._workspace_selected_asset()
@@ -567,6 +712,7 @@ class ProductionController(QObject):
         job_ctx.job_id = job_id
         self._jobs_by_id[job_id] = job_ctx
         self._asset_jobs[key] = job_id
+        self._sync_queue_controls()
         if self.job_controller.status(job_id) == "queued" and len(
             self._jobs_by_id
         ) > 1:
@@ -591,6 +737,7 @@ class ProductionController(QObject):
     ) -> None:
         if ctx.job_id is not None:
             self._remove_job(ctx.job_id)
+        self._sync_queue_controls()
         self.last_record = record
         self._clear_error()
         self._set_status(
@@ -627,6 +774,7 @@ class ProductionController(QObject):
     ) -> None:
         if ctx.job_id is not None:
             self._remove_job(ctx.job_id)
+        self._sync_queue_controls()
         message = str(exc) or type(exc).__name__
         self._set_error(message)
         self._set_status("Generation failed.")
@@ -645,6 +793,7 @@ class ProductionController(QObject):
         ctx = self._remove_job(job_id)
         if ctx is None:
             return
+        self._sync_queue_controls()
         self._set_status(
             f"Queued generation cancelled for {ctx.asset_id}."
         )
@@ -681,6 +830,13 @@ class ProductionController(QObject):
             return True
         return False
 
+    def _on_cancel_queued_requested(self) -> None:
+        cancelled = self.cancel_all_queued_generations()
+        if cancelled == 0:
+            self._set_status(
+                "No queued generations to cancel; a running provider call cannot be cancelled."
+            )
+
     def cancel_all_queued_generations(self) -> int:
         cancelled = 0
         for job_id in list(self._jobs_by_id):
@@ -689,6 +845,7 @@ class ProductionController(QObject):
                     if job_id in self._jobs_by_id:
                         self._on_job_cancelled(job_id)
                     cancelled += 1
+        self._sync_queue_controls()
         return cancelled
 
     def _on_jobs_busy(self, busy: bool) -> None:
@@ -942,6 +1099,69 @@ class ProductionController(QObject):
             self._workspace_selected_asset(), int(attempt_number)
         )
 
+    def _on_revoke_requested_signal(self) -> None:
+        self.request_revoke()
+
+    def request_revoke(self, asset_id: str | None = None) -> bool:
+        """Revoke the active approval after explicit confirmation."""
+
+        if not self._require_writable():
+            self._set_error("Project is read-only; revoking approval is disabled.")
+            return False
+        asset_id = asset_id or self._workspace_selected_asset()
+        if not asset_id:
+            self._set_error("No asset selected for approval revocation.")
+            return False
+        set_id = self._active_set_id()
+        try:
+            asset = InventoryService(self.store).asset(asset_id)
+            approval = self.approval_service.current_approval(set_id, asset.id)
+        except (AssetGenError, ValidationFailed) as exc:
+            self._set_error(str(exc))
+            return False
+        if approval is None:
+            self._set_error(
+                f"Asset {asset.id!r} has no active approval to revoke."
+            )
+            return False
+        message = (
+            f"Revoke the approval of attempt {approval.attempt_number} for "
+            f"asset {asset.id}?\n\n"
+            "The master image, approved export, and any external files are "
+            "retained; only the active approval is cleared."
+        )
+        self.last_revoke_confirmation_text = message
+        try:
+            confirmed = bool(self.confirm(message))
+        except Exception as exc:
+            self._set_error(str(exc) or type(exc).__name__)
+            return False
+        if not confirmed:
+            self._set_status("Approval revocation cancelled.")
+            return False
+        try:
+            revoked = self.approval_service.revoke(
+                set_id, asset.id, self.actor
+            )
+        except (AssetGenError, OSError, Exception) as exc:
+            self._set_error(str(exc) or type(exc).__name__)
+            self._set_status("Approval revocation failed.")
+            return False
+        self._clear_error()
+        self.last_approval = revoked
+        self._set_status(
+            f"Revoked approval of attempt {approval.attempt_number} for {asset.id}."
+        )
+        self.approval_revoked.emit(set_id, asset.id, revoked)
+        self._updating_workspace = True
+        try:
+            if self.workspace is not None:
+                self.workspace.refresh()
+                self.workspace.select_asset(asset.id)
+        finally:
+            self._updating_workspace = False
+        return True
+
     def request_approval(
         self, asset_id: str | None = None, attempt_number: int | None = None
     ) -> bool:
@@ -1022,6 +1242,7 @@ class ProductionController(QObject):
                 self.workspace.select_attempt(approval.attempt_number)
         finally:
             self._updating_workspace = False
+        self._sync_queue_controls()
         attempts: tuple[AttemptRecord, ...] = ()
         try:
             attempts = AttemptRecorder(self.store).list(set_id, asset.id)

@@ -14,6 +14,7 @@ from assetgen.ui.theme import ThemeManager
 from assetgen.ui.workers import JobController, JobId
 
 MAX_RECENT_PROJECTS = 10
+LAST_PROJECT_STATE_KEY = "last_open_project"
 
 __all__ = [
     "JobController",
@@ -69,6 +70,29 @@ class SettingsController:
         self.settings.recent_projects = recent
         self.save()
         return True
+
+    @property
+    def last_project(self) -> str | None:
+        value = self.settings.window_state.get(LAST_PROJECT_STATE_KEY)
+        return value if isinstance(value, str) and value != "" else None
+
+    def set_last_project(self, path: Path | str | None) -> str | None:
+        state = dict(self.settings.window_state)
+        if path is None:
+            state.pop(LAST_PROJECT_STATE_KEY, None)
+            normalized = None
+        else:
+            normalized = str(Path(path).expanduser().resolve(strict=False))
+            state[LAST_PROJECT_STATE_KEY] = normalized
+        self.settings.window_state = state
+        self.save()
+        return normalized
+
+    def set_viewer(self, viewer: str | None) -> str | None:
+        text = viewer.strip() if isinstance(viewer, str) else None
+        self.settings.viewer = text if text else None
+        self.save()
+        return self.settings.viewer
 
 
 @dataclass
@@ -138,6 +162,30 @@ class MutationGate(QObject):
         entry.writable_enabled = bool(enabled)
         if not self._read_only:
             self._apply_entry(entry)
+
+    def is_registered(self, target: Any) -> bool:
+        return id(target) in self._entries
+
+    def writable_enabled(self, target: Any) -> bool | None:
+        entry = self._entries.get(id(target))
+        if entry is None:
+            return None
+        return bool(entry.writable_enabled)
+
+    def set_original_tooltip(self, target: Any, tooltip: str) -> None:
+        """Update a registered target's writable-state tooltip."""
+
+        text = str(tooltip)
+        entry = self._entries.get(id(target))
+        if entry is None:
+            if hasattr(target, "setToolTip"):
+                target.setToolTip(text)
+            return
+        if not entry.has_tooltip:
+            return
+        entry.original_tooltip = text
+        if not self._read_only:
+            target.setToolTip(text)
 
     def registered_targets(self) -> tuple[Any, ...]:
         return tuple(entry.target for entry in self._entries.values())
