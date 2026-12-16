@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -145,6 +146,15 @@ class ProductionController(QObject):
         self.center_panel = self._build_center_panel()
         self.viewer_stack: QStackedWidget = self.center_panel.viewer_stack
 
+        self.choose_model_action = QAction("Choose model…", self)
+        self.choose_model_action.setObjectName("chooseModelAction")
+        self.choose_model_action.setToolTip(
+            "Choose or change the model used for the next confirmed generation"
+        )
+        self.choose_model_action.triggered.connect(
+            lambda _checked=False: self.open_model_picker()
+        )
+
         self._model_picker_factory = model_picker_factory or ModelPicker
         self._generation_dialog_factory = (
             generation_dialog_factory or GenerationDialog
@@ -237,6 +247,14 @@ class ProductionController(QObject):
         workspace.compare_requested.connect(self.open_comparison)
         workspace.asset_selected.connect(self._on_asset_selected)
         workspace.next_requested.connect(self._on_next_requested)
+        menu = getattr(workspace, "production_menu", None)
+        toolbar = getattr(workspace, "toolbar", None)
+        if menu is not None and self.choose_model_action not in menu.actions():
+            menu.addAction(self.choose_model_action)
+        if toolbar is not None and self.choose_model_action not in toolbar.actions():
+            toolbar.addAction(self.choose_model_action)
+        if not hasattr(workspace, "choose_model_action"):
+            setattr(workspace, "choose_model_action", self.choose_model_action)
         selected = getattr(workspace, "selected_asset_id", None)
         if selected:
             self._on_asset_selected(selected)
@@ -688,6 +706,13 @@ class ProductionController(QObject):
         if self._updating_workspace:
             return
         self._selected_asset_id = asset_id
+        # Selecting another asset always exits the previous comparison: stale
+        # comparison images must never linger in the center pane, and offered
+        # comparisons for the new asset stay behind an explicit user action.
+        self.comparison.clear()
+        self.viewer_stack.setCurrentWidget(self.viewer)
+        self._comparison_asset_id = None
+        self._comparison_attempt_number = None
         set_id = self._active_set_id()
         recorder = AttemptRecorder(self.store)
         try:
@@ -699,6 +724,7 @@ class ProductionController(QObject):
             self.viewer.clear()
             self.comparison_offer = None
             self.compare_offer_button.setVisible(False)
+            self.compare_offer_button.setText("")
             return
         target_number = getattr(self.workspace, "selected_attempt_number", None)
         target = next(
@@ -753,7 +779,10 @@ class ProductionController(QObject):
     ) -> None:
         baseline = self._choose_baseline(asset_id, target, attempts)
         if baseline is None:
+            self.comparison.clear()
             self.comparison_offer = None
+            self._comparison_asset_id = None
+            self._comparison_attempt_number = None
             self.compare_offer_button.setVisible(False)
             self.compare_offer_button.setText("")
             return

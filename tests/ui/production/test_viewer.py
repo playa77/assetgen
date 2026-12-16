@@ -324,6 +324,62 @@ def test_attempt_viewer_shows_all_metadata_and_selects_additional_images(
     viewer.close()
 
 
+def test_attempt_viewer_single_attempt_filmstrip_navigates_all_images(
+    qapp, make_store, asset_factory, add_attempt, wait_until
+):
+    store = make_store((asset_factory("A"),))
+    primary = _png((32, 24), (210, 40, 40, 255))
+    extra = _webp((20, 16), (40, 210, 40, 255))
+    record = add_attempt(
+        store,
+        "A",
+        number=1,
+        images=(
+            ProviderImage(primary, "image/png"),
+            ProviderImage(extra, "image/webp"),
+        ),
+    )
+
+    viewer = AttemptViewer(loader=ImageLoader(max_threads=1))
+    viewer.resize(500, 420)
+    viewer.show()
+    viewer.show_attempt(store, "original", record)
+    wait_until(lambda: viewer.canvas.has_image)
+    qapp.processEvents()
+
+    assert viewer.filmstrip.count() == 2
+    assert [item.filename for item in viewer.filmstrip_items] == [
+        "01.png",
+        "02.webp",
+    ]
+    assert viewer.filmstrip_items[0].is_primary is True
+    assert viewer.filmstrip_items[1].is_primary is False
+    assert viewer.filmstrip_container.isVisible()
+    assert viewer.previous_image_button.isEnabled()
+    assert viewer.next_image_button.isEnabled()
+    assert viewer.image_position_label.text() == "1 / 2"
+
+    viewer.filmstrip.setCurrentRow(1)
+    qapp.processEvents()
+    wait_until(lambda: viewer.canvas.image_path.endswith("02.webp"))
+    wait_until(lambda: viewer.canvas.has_image)
+    assert viewer.image_index == 1
+    assert viewer.metadata().filename == "02.webp"
+    assert viewer.metadata().is_primary is False
+    assert viewer.metadata().approval_primary_filename == "01.png"
+    assert viewer.image_position_label.text() == "2 / 2"
+
+    viewer.next_image()
+    qapp.processEvents()
+    assert viewer.image_index == 0
+    wait_until(lambda: viewer.canvas.image_path.endswith("01.png"))
+    viewer.previous_image()
+    qapp.processEvents()
+    assert viewer.image_index == 1
+    wait_until(lambda: viewer.canvas.image_path.endswith("02.webp"))
+    viewer.close()
+
+
 def test_attempt_comparison_synchronized_zoom_pan_modes_drag_and_filmstrip(
     qapp, make_store, asset_factory, add_attempt, wait_until
 ):

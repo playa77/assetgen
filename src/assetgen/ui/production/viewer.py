@@ -30,6 +30,7 @@ from PySide6.QtGui import (
     QBrush,
     QColor,
     QDesktopServices,
+    QIcon,
     QImage,
     QImageReader,
     QPainter,
@@ -43,6 +44,8 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -81,6 +84,7 @@ __all__ = [
     "ImageLoader",
     "LIGHT_BACKGROUND_COLOR",
     "ViewState",
+    "ViewerFilmstripItem",
     "attempt_metadata",
     "decode_image_file",
     "get_image_loader",
@@ -899,6 +903,27 @@ def attempt_metadata(attempt: AttemptRecord, image_index: int = 0) -> AttemptMet
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ViewerFilmstripItem:
+    """One returned image of the attempt currently shown in ``AttemptViewer``."""
+
+    attempt_number: int
+    image_index: int
+    filename: str
+    media_type: str
+    width: int
+    height: int
+    is_primary: bool
+    path: Path
+
+    @property
+    def label(self) -> str:
+        kind = "primary" if self.is_primary else "additional"
+        return (
+            f"{self.filename} · {kind} · {self.width}x{self.height}"
+        )
+
+
 class AttemptViewer(QWidget):
     """Image canvas with navigation, alpha background and metadata controls."""
 
@@ -919,6 +944,8 @@ class AttemptViewer(QWidget):
         self._attempt: AttemptRecord | None = None
         self._image_index = 0
         self._metadata: AttemptMetadata | None = None
+        self._filmstrip_items: tuple[ViewerFilmstripItem, ...] = ()
+        self._syncing_filmstrip = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -966,6 +993,33 @@ class AttemptViewer(QWidget):
         self.canvas.setObjectName("viewerCanvas")
         layout.addWidget(self.canvas, 1)
 
+        self.filmstrip_container = QWidget(self)
+        self.filmstrip_container.setObjectName("viewerFilmstripContainer")
+        filmstrip_layout = QVBoxLayout(self.filmstrip_container)
+        filmstrip_layout.setContentsMargins(0, 0, 0, 0)
+        filmstrip_layout.setSpacing(2)
+        navigation_row = QHBoxLayout()
+        navigation_row.setSpacing(4)
+        self.previous_image_button = QPushButton("Previous image")
+        self.previous_image_button.setObjectName("viewerPreviousImageButton")
+        self.next_image_button = QPushButton("Next image")
+        self.next_image_button.setObjectName("viewerNextImageButton")
+        self.image_position_label = QLabel("0 / 0")
+        self.image_position_label.setObjectName("viewerImagePositionLabel")
+        navigation_row.addWidget(self.previous_image_button)
+        navigation_row.addWidget(self.next_image_button)
+        navigation_row.addWidget(self.image_position_label)
+        navigation_row.addStretch(1)
+        filmstrip_layout.addLayout(navigation_row)
+        self.filmstrip = QListWidget()
+        self.filmstrip.setObjectName("viewerFilmstrip")
+        self.filmstrip.setMaximumHeight(96)
+        self.filmstrip.setIconSize(QSize(64, 64))
+        self.filmstrip.setUniformItemSizes(True)
+        filmstrip_layout.addWidget(self.filmstrip)
+        self.filmstrip_container.setVisible(False)
+        layout.addWidget(self.filmstrip_container)
+
         metadata_grid = QGridLayout()
         metadata_grid.setContentsMargins(4, 4, 4, 4)
         metadata_grid.setHorizontalSpacing(8)
@@ -1012,12 +1066,21 @@ class AttemptViewer(QWidget):
             self._on_background_selector_changed
         )
         self.open_externally_button.clicked.connect(self._request_open_external)
+        self.filmstrip.currentRowChanged.connect(self._on_filmstrip_row_changed)
+        self.previous_image_button.clicked.connect(
+            lambda _=False: self.previous_image()
+        )
+        self.next_image_button.clicked.connect(lambda _=False: self.next_image())
 
     # ---- properties ------------------------------------------------------
 
     @property
     def image_index(self) -> int:
         return self._image_index
+
+    @property
+    def filmstrip_items(self) -> tuple[ViewerFilmstripItem, ...]:
+        return self._filmstrip_items
 
     @property
     def attempt(self) -> AttemptRecord | None:
@@ -1054,14 +1117,83 @@ class AttemptViewer(QWidget):
         if not isinstance(attempt, AttemptRecord):
             raise TypeError("attempt must be an AttemptRecord")
         metadata = attempt_metadata(attempt, image_index=image_index)
+        changed_attempt = (
+            self._attempt is not attempt
+            or self._store is not store
+            or self._set_id != set_id
+        )
         self._store = store
         self._set_id = set_id
         self._attempt = attempt
-        self._image_index = image_index
+        if changed_attempt or not self._filmstrip_items:
+            self._rebuild_filmstrip()
+        self._display_image(metadata)
+        self._sync_filmstrip_row(image_index)
+        return metadata
+
+    set_attempt = show_attempt
+
+    def _rebuild_filmstrip(self) -> None:
+        if self._store is None or self._set_id is None or self._attempt is None:
+            return
+        attempt = self._attempt
+        attempt_dir = self._store.paths.attempt_dir(
+            self._set_id, attempt.asset_id, attempt.attempt_number
+        )
+        items: list[ViewerFilmstripItem] = []
+        self._syncing_filmstrip = True
+        try:
+            self.filmstrip.blockSignals(True)
+            self.filmstrip.clear()
+            for index, image in enumerate(attempt.images):
+                try:
+                    path = safe_join(attempt_dir, image.filename)
+                except IntegrityError:
+                    path = attempt_dir / image.filename
+                item = ViewerFilmstripItem(
+                    attempt_number=attempt.attempt_number,
+                    image_index=index,
+                    filename=image.filename,
+                    media_type=image.media_type,
+                    width=image.width,
+                    height=image.height,
+                    is_primary=index == 0,
+                    path=path,
+                )
+                items.append(item)
+                list_item = QListWidgetItem(item.label)
+                list_item.setData(Qt.ItemDataRole.UserRole, index)
+                list_item.setToolTip(
+                    f"Attempt {attempt.attempt_number} image {index + 1}: "
+                    f"{item.filename} ({item.width}x{item.height}, {item.media_type})"
+                )
+                self.filmstrip.addItem(list_item)
+
+                def on_loaded(pixmap: QPixmap, target=list_item) -> None:
+                    try:
+                        target.setIcon(QIcon(pixmap))
+                    except RuntimeError:
+                        pass
+
+                self.canvas.loader.request(
+                    path, max_size=(64, 64), on_loaded=on_loaded
+                )
+            self._filmstrip_items = tuple(items)
+            if items:
+                self.filmstrip.setCurrentRow(0)
+            self.filmstrip_container.setVisible(bool(items))
+        finally:
+            self.filmstrip.blockSignals(False)
+            self._syncing_filmstrip = False
+
+    def _display_image(self, metadata: AttemptMetadata) -> None:
+        self._image_index = metadata.image_index
         self._metadata = metadata
         self._update_metadata_labels(metadata)
-        attempt_dir = store.paths.attempt_dir(
-            set_id, attempt.asset_id, attempt.attempt_number
+        if self._store is None or self._set_id is None or self._attempt is None:
+            return
+        attempt_dir = self._store.paths.attempt_dir(
+            self._set_id, self._attempt.asset_id, self._attempt.attempt_number
         )
         try:
             image_path = safe_join(attempt_dir, metadata.filename)
@@ -1069,10 +1201,81 @@ class AttemptViewer(QWidget):
             image_path = attempt_dir / metadata.filename
         self.canvas.set_image(image_path)
         self.open_externally_button.setEnabled(image_path.is_file())
-        self.image_changed.emit(image_index)
-        return metadata
+        self._update_image_navigation()
+        self.image_changed.emit(metadata.image_index)
 
-    set_attempt = show_attempt
+    def _update_image_navigation(self) -> None:
+        count = len(self._filmstrip_items)
+        if count:
+            self.image_position_label.setText(
+                f"{self._image_index + 1} / {count}"
+            )
+        else:
+            self.image_position_label.setText("0 / 0")
+        multiple = count > 1
+        self.previous_image_button.setEnabled(multiple)
+        self.next_image_button.setEnabled(multiple)
+
+    def _sync_filmstrip_row(self, row: int) -> None:
+        self._syncing_filmstrip = True
+        try:
+            self.filmstrip.blockSignals(True)
+            if 0 <= row < self.filmstrip.count():
+                self.filmstrip.setCurrentRow(row)
+            else:
+                self.filmstrip.setCurrentRow(-1)
+        finally:
+            self.filmstrip.blockSignals(False)
+            self._syncing_filmstrip = False
+        self._update_image_navigation()
+
+    def _on_filmstrip_row_changed(self, row: int) -> None:
+        if self._syncing_filmstrip:
+            return
+        if (
+            self._attempt is None
+            or self._store is None
+            or self._set_id is None
+        ):
+            return
+        if row < 0 or row >= len(self._attempt.images):
+            return
+        if row == self._image_index and self._metadata is not None:
+            self._update_image_navigation()
+            return
+        metadata = attempt_metadata(self._attempt, image_index=row)
+        self._display_image(metadata)
+
+    def current_filmstrip_row(self) -> int:
+        return self.filmstrip.currentRow()
+
+    def select_image(self, index: int) -> bool:
+        if self._attempt is None or index < 0 or index >= len(self._attempt.images):
+            return False
+        if self.filmstrip.currentRow() == index:
+            self._on_filmstrip_row_changed(index)
+        else:
+            self.filmstrip.setCurrentRow(index)
+        return True
+
+    def select_filmstrip_index(self, row: int) -> bool:
+        return self.select_image(row)
+
+    def next_image(self) -> None:
+        count = len(self._filmstrip_items)
+        if count <= 0:
+            return
+        current = self.filmstrip.currentRow()
+        target = 0 if current < 0 else (current + 1) % count
+        self.select_image(target)
+
+    def previous_image(self) -> None:
+        count = len(self._filmstrip_items)
+        if count <= 0:
+            return
+        current = self.filmstrip.currentRow()
+        target = count - 1 if current < 0 else (current - 1) % count
+        self.select_image(target)
 
     def clear(self) -> None:
         self._store = None
@@ -1080,6 +1283,18 @@ class AttemptViewer(QWidget):
         self._attempt = None
         self._image_index = 0
         self._metadata = None
+        self._filmstrip_items = ()
+        self._syncing_filmstrip = True
+        try:
+            self.filmstrip.blockSignals(True)
+            self.filmstrip.clear()
+            self.filmstrip_container.setVisible(False)
+        finally:
+            self.filmstrip.blockSignals(False)
+            self._syncing_filmstrip = False
+        self.image_position_label.setText("0 / 0")
+        self.previous_image_button.setEnabled(False)
+        self.next_image_button.setEnabled(False)
         self.canvas.clear_image()
         for label in self.metadata_labels.values():
             label.setText("—")

@@ -368,6 +368,32 @@ class AttemptComparison(QWidget):
             primary_image_filename=attempt.primary_image_filename,
         )
 
+    def clear(self) -> None:
+        """Remove both attempts, all filmstrip rows, and stale viewer images."""
+
+        self._store = None
+        self._left_attempt = None
+        self._right_attempt = None
+        self._history = ()
+        self._filmstrip_items = ()
+        self._left_image_index = 0
+        self._right_image_index = 0
+        self._loading_side = False
+        self._syncing = True
+        try:
+            self.filmstrip.blockSignals(True)
+            try:
+                self.filmstrip.clear()
+                self.filmstrip.setCurrentRow(-1)
+            finally:
+                self.filmstrip.blockSignals(False)
+            self.left_metadata_label.clear()
+            self.right_metadata_label.clear()
+            for canvas in self.canvases():
+                canvas.clear_image()
+        finally:
+            self._syncing = False
+
     # ---- attempts and images --------------------------------------------
 
     def set_attempts(

@@ -872,3 +872,97 @@ def test_controller_mutations_refused_when_workspace_read_only(
     workspace.mutation_gate.set_read_only(False)
     assert not workspace.read_only
     assert workspace.details.generate_button.isEnabled()
+
+
+def test_controller_asset_switch_exits_and_clears_stale_comparison(
+    qapp, make_store, asset_factory, add_attempt, wait_until
+):
+    store = make_store(
+        (
+            asset_factory("A", order=10),
+            asset_factory("B", order=20),
+            asset_factory("C", order=30),
+        )
+    )
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    add_attempt(store, "C", number=1)
+    provider = FakeProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = make_controller(store, provider, workspace=workspace)
+    wait_until(lambda: controller.viewer.canvas.has_image)
+
+    assert controller.open_comparison("A", 2) is True
+    assert controller.viewer_stack.currentWidget() is controller.comparison
+    wait_until(
+        lambda: controller.comparison.left_canvas.has_image
+        and controller.comparison.right_canvas.has_image
+    )
+    assert controller.comparison.filmstrip.count() == 2
+
+    # B has no attempts: stale A comparison must disappear and B's viewer win.
+    workspace.select_asset("B")
+    qapp.processEvents()
+    assert workspace.selected_asset_id == "B"
+    assert controller.viewer_stack.currentWidget() is controller.viewer
+    assert controller.comparison.left_attempt is None
+    assert controller.comparison.right_attempt is None
+    assert controller.comparison.filmstrip.count() == 0
+    assert all(canvas.image_path is None for canvas in controller.comparison.canvases())
+    assert controller.comparison_offer is None
+    assert not controller.compare_offer_button.isVisible()
+    assert controller.viewer.attempt is None
+    assert controller.viewer.filmstrip.count() == 0
+
+    # C has one attempt (no comparison baseline): viewer shows it, not Compare.
+    workspace.select_asset("C")
+    qapp.processEvents()
+    wait_until(lambda: controller.viewer.canvas.has_image)
+    assert controller.viewer_stack.currentWidget() is controller.viewer
+    assert controller.viewer.attempt is not None
+    assert controller.viewer.attempt.asset_id == "C"
+    assert controller.comparison.filmstrip.count() == 0
+    assert controller.comparison_offer is None
+    assert not controller.compare_offer_button.isVisible()
+
+
+def test_visible_workspace_choose_model_action_reopens_picker_after_choice(
+    qapp, make_store, asset_factory
+):
+    store = make_store((asset_factory("A"),))
+    provider = FakeProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = make_controller(store, provider, workspace=workspace)
+
+    driver = ModalDriver(qapp)
+    driver.on(ModelPicker, choose_model("test/good"))
+    chosen = driver.run(lambda: controller.open_model_picker("A"))
+    assert chosen is not None
+    assert chosen.id == "test/good"
+    assert controller.chosen_model_id == "test/good"
+    assert provider.list_calls == 1
+
+    action = next(
+        candidate
+        for candidate in workspace.production_menu.actions()
+        if candidate.objectName() == "chooseModelAction"
+    )
+    assert action in workspace.toolbar.actions()
+    assert action.isEnabled()
+    assert "model" in action.text().casefold()
+
+    seen: list[ModelPicker] = []
+
+    def pick_another(picker: ModelPicker):
+        seen.append(picker)
+        assert picker.selected_model_id == "test/good"
+        assert picker.choose_model("test/warn", acknowledge_warnings=True) is True
+
+    driver = ModalDriver(qapp)
+    driver.on(ModelPicker, pick_another)
+    driver.run(lambda: action.trigger())
+    assert len(seen) == 1
+    assert controller.chosen_model_id == "test/warn"
+    assert provider.list_calls == 1

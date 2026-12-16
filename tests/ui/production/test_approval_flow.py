@@ -336,3 +336,48 @@ def test_earlier_attempt_comparison_offer_and_approval_warning_ack_records(
     assert driver.run(lambda: controller.request_approval("A", 2)) is True
     assert len(captured) == 1
     assert captured[0].warning_checkboxes == {}
+
+
+def test_single_attempt_viewer_additional_image_does_not_change_approval_target(
+    qapp, make_store, asset_factory, add_attempt, wait_until
+):
+    store = make_store((asset_factory("A", size=(8, 8)),))
+    primary = _png((8, 8), (210, 40, 40, 255))
+    extra = _webp((8, 8), (40, 210, 40, 255))
+    add_attempt(
+        store,
+        "A",
+        number=1,
+        images=(
+            ProviderImage(primary, "image/png"),
+            ProviderImage(extra, "image/webp"),
+        ),
+        model="test/model",
+    )
+    provider = FakeProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = ProductionController(
+        store, provider, workspace=workspace, actor="Operator"
+    )
+    wait_until(lambda: controller.viewer.canvas.has_image)
+    assert controller.viewer.filmstrip.count() == 2
+    assert controller.comparison.filmstrip.count() == 0
+
+    assert controller.viewer.select_filmstrip_index(1) is True
+    wait_until(lambda: controller.viewer.canvas.image_path.endswith("02.webp"))
+    wait_until(lambda: controller.viewer.canvas.has_image)
+    assert controller.viewer.image_index == 1
+    assert controller.viewer.metadata().filename == "02.webp"
+
+    captured: list[ApprovalDialog] = []
+    driver = ModalDriver(qapp)
+    driver.on(ApprovalDialog, approve_dialog(captured))
+    assert driver.run(lambda: controller.request_approval("A", 1)) is True
+    assert len(captured) == 1
+    assert "01.png" in captured[0].primary_image_label.text()
+    assert "02.webp" not in captured[0].primary_image_label.text()
+    approval = ApprovalService(store).current_approval("original", "A")
+    assert approval is not None
+    assert approval.attempt_number == 1
+    assert approval.master_sha256 == hashlib.sha256(primary).hexdigest()
