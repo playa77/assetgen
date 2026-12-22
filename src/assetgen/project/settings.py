@@ -7,12 +7,19 @@ from pathlib import Path
 from typing import Any
 
 from assetgen.domain.errors import IntegrityError, ValidationFailed
+from assetgen.domain.provider_config import (
+    DEFAULT_PROVIDER,
+    normalize_base_url,
+    validate_provider,
+)
 from assetgen.formats.jsonio import dumps_json, loads_json, read_json
 from assetgen.project.atomic import atomic_write_text
 
 _KNOWN_FIELDS = frozenset(
     {
         "model_id",
+        "provider",
+        "base_url",
         "theme",
         "viewer",
         "window_state",
@@ -57,6 +64,18 @@ def _validate_model_id(value: Any) -> str | None:
     if any(ord(character) < 32 or ord(character) == 127 for character in value):
         raise ValidationFailed("model_id must not contain control characters")
     return value
+
+
+def _validate_provider_setting(value: Any) -> str:
+    return validate_provider(value)
+
+
+def _validate_base_url_setting(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and value.strip() == "":
+        return None
+    return normalize_base_url(value, field_name="base_url")
 
 
 def _validate_theme(value: Any) -> str:
@@ -165,6 +184,8 @@ class AppSettings:
         path: Path | str,
         *,
         model_id: str | None = None,
+        provider: str = DEFAULT_PROVIDER,
+        base_url: str | None = None,
         theme: str = "system",
         viewer: str | None = None,
         window_state: Mapping[str, Any] | None = None,
@@ -174,6 +195,8 @@ class AppSettings:
     ) -> None:
         self.path = Path(path)
         self.model_id = model_id
+        self.provider = provider
+        self.base_url = base_url
         self.theme = theme
         self.viewer = viewer
         self.window_state: dict[str, Any] = (
@@ -218,6 +241,16 @@ class AppSettings:
             model_id = (
                 _validate_model_id(raw["model_id"]) if "model_id" in raw else None
             )
+            provider = (
+                _validate_provider_setting(raw["provider"])
+                if "provider" in raw
+                else DEFAULT_PROVIDER
+            )
+            base_url = (
+                _validate_base_url_setting(raw["base_url"])
+                if "base_url" in raw
+                else None
+            )
             theme = (
                 _validate_theme(raw["theme"])
                 if "theme" in raw
@@ -248,6 +281,8 @@ class AppSettings:
         return cls(
             settings_path,
             model_id=model_id,
+            provider=provider,
+            base_url=base_url,
             theme=theme,
             viewer=viewer,
             window_state=window_state,
@@ -312,6 +347,8 @@ class AppSettings:
 
     def save(self) -> None:
         model_id = _validate_model_id(self.model_id)
+        provider = _validate_provider_setting(self.provider)
+        base_url = _validate_base_url_setting(self.base_url)
         theme = _validate_theme(self.theme)
         viewer = _validate_viewer(self.viewer)
         window_state = _validate_window_state(self.window_state)
@@ -323,6 +360,8 @@ class AppSettings:
         payload.update(
             {
                 "model_id": model_id,
+                "provider": provider,
+                "base_url": base_url,
                 "theme": theme,
                 "viewer": viewer,
                 "window_state": window_state,
@@ -332,6 +371,8 @@ class AppSettings:
         )
         atomic_write_text(self.path, dumps_json(payload))
         self.model_id = model_id
+        self.provider = provider
+        self.base_url = base_url
         self.viewer = viewer
         self.window_state = window_state
         self.recent_projects = recent_projects

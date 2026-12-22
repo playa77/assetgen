@@ -21,6 +21,8 @@ def test_load_missing_settings_returns_defaults_and_save_creates_file(tmp_path: 
     settings = AppSettings.load(path)
     assert settings.path == path
     assert settings.model_id is None
+    assert settings.provider == "openrouter"
+    assert settings.base_url is None
     assert settings.theme == "system"
     assert settings.viewer is None
     assert settings.window_state == {}
@@ -28,6 +30,8 @@ def test_load_missing_settings_returns_defaults_and_save_creates_file(tmp_path: 
     assert settings.get_external_root(PROJECT_UUID, "exitwound") is None
 
     settings.model_id = "test/model"
+    settings.provider = "openrouter"
+    settings.base_url = "https://gateway.example.invalid/api/v1/"
     settings.theme = "dark"
     settings.viewer = "feh --fullscreen"
     settings.window_state = {"width": 1200, "height": 800, "panes": [240, 720, 320]}
@@ -39,8 +43,10 @@ def test_load_missing_settings_returns_defaults_and_save_creates_file(tmp_path: 
     assert raw.endswith("\n")
     data = loads_json(raw)
     assert data == {
+        "base_url": "https://gateway.example.invalid/api/v1",
         "external_roots": {},
         "model_id": "test/model",
+        "provider": "openrouter",
         "recent_projects": ["/tmp/Example.assetgen"],
         "theme": "dark",
         "viewer": "feh --fullscreen",
@@ -48,10 +54,48 @@ def test_load_missing_settings_returns_defaults_and_save_creates_file(tmp_path: 
     }
     reloaded = AppSettings.load(path)
     assert reloaded.model_id == "test/model"
+    assert reloaded.provider == "openrouter"
+    assert reloaded.base_url == "https://gateway.example.invalid/api/v1"
     assert reloaded.theme == "dark"
     assert reloaded.viewer == "feh --fullscreen"
     assert reloaded.window_state == settings.window_state
     assert reloaded.recent_projects == ["/tmp/Example.assetgen"]
+
+
+def test_provider_and_base_url_defaults_migration_and_validation(tmp_path: Path):
+    path = tmp_path / "old.json"
+    path.write_text(dumps_json({"theme": "light"}), encoding="utf-8")
+    settings = AppSettings.load(path)
+    assert settings.provider == "openrouter"
+    assert settings.base_url is None
+    settings.save()
+    data = loads_json(path.read_text(encoding="utf-8"))
+    assert data["provider"] == "openrouter"
+    assert data["base_url"] is None
+
+    path.write_text(dumps_json({"provider": "other"}), encoding="utf-8")
+    with pytest.raises(IntegrityError):
+        AppSettings.load(path)
+
+    path.write_text(dumps_json({"base_url": "ftp://bad"}), encoding="utf-8")
+    with pytest.raises(IntegrityError):
+        AppSettings.load(path)
+
+    blank_path = tmp_path / "blank.json"
+    blank_path.write_text(dumps_json({"base_url": "   "}), encoding="utf-8")
+    assert AppSettings.load(blank_path).base_url is None
+
+    save_path = tmp_path / "save.json"
+    settings = AppSettings.load(save_path)
+    settings.base_url = "   "
+    settings.save()
+    assert AppSettings.load(save_path).base_url is None
+    settings.base_url = "not-a-url"
+    with pytest.raises(ValidationFailed):
+        settings.save()
+    settings.provider = "other"
+    with pytest.raises(ValidationFailed):
+        settings.save()
 
 
 def test_unknown_fields_survive_save_merge_and_secrets_are_removed(tmp_path: Path):

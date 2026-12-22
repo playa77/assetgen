@@ -16,6 +16,10 @@ from urllib.parse import urlsplit
 
 from assetgen import __version__
 from assetgen.domain.errors import ValidationFailed
+from assetgen.domain.provider_config import (
+    DEFAULT_OPENROUTER_BASE_URL,
+    normalize_base_url,
+)
 from assetgen.generation.errors import (
     ProviderRefusal,
     ProviderResponseError,
@@ -29,7 +33,7 @@ from assetgen.generation.models import (
     ProviderResult,
 )
 
-DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_BASE_URL = DEFAULT_OPENROUTER_BASE_URL
 DEFAULT_TOOL_TITLE = "AssetGen"
 CATALOG_TIMEOUT_S = 60
 GENERATION_TIMEOUT_S = 180
@@ -142,29 +146,6 @@ def _validate_tool_title(tool_title: object) -> str:
     return tool_title
 
 
-def _normalize_base_url(base_url: object) -> str:
-    if (
-        not isinstance(base_url, str)
-        or base_url.strip() == ""
-        or any(char.isspace() for char in base_url)
-        or any(ord(char) < 32 or ord(char) == 127 for char in base_url)
-    ):
-        raise ValidationFailed("base_url must be a non-empty HTTP(S) URL")
-    parsed = urlsplit(base_url)
-    if (
-        parsed.scheme not in ("http", "https")
-        or not parsed.netloc
-        or parsed.query
-        or parsed.fragment
-        or parsed.username is not None
-        or parsed.password is not None
-    ):
-        raise ValidationFailed(
-            "base_url must be an HTTP(S) URL without query, fragment, or credentials"
-        )
-    return base_url.rstrip("/")
-
-
 def _validate_transport(transport: object) -> Transport:
     if not isinstance(transport, Transport) or not callable(
         getattr(transport, "send", None)
@@ -207,7 +188,7 @@ class OpenRouterProvider:
     ) -> None:
         self._api_key = _validate_api_key(api_key)
         self._transport = _validate_transport(transport)
-        self._base_url = _normalize_base_url(base_url)
+        self._base_url = normalize_base_url(base_url)
         self._tool_title = _validate_tool_title(tool_title)
         self._sleep, self._monotonic = _resolve_clock(clock)
 
