@@ -615,16 +615,17 @@ def test_controller_confirmed_generation_selects_attempt_offers_comparison_and_f
     assert "None" in controller.viewer.metadata_labels["Attached references"].text()
     assert "None" in controller.viewer.metadata_labels["Missing references"].text()
 
-    offer = controller.comparison_offer
-    assert offer is not None
-    assert offer.asset_id == "A"
-    assert offer.attempt_number == 2
-    assert offer.baseline_attempt_number == 1
-    assert offer.baseline_kind == "approved"
-    assert "1" in controller.compare_offer_button.text()
-    assert "2" in controller.compare_offer_button.text()
+    # The generated attempt is selected; Compare offers the approved baseline.
+    assert workspace.compare_action.isEnabled()
+    workspace.compare_action.trigger()
+    qapp.processEvents()
+    assert controller.viewer_stack.currentWidget() is controller.comparison
 
     comparison = controller.comparison
+    assert comparison.left_attempt is not None
+    assert comparison.left_attempt.attempt_number == 1
+    assert comparison.right_attempt is not None
+    assert comparison.right_attempt.attempt_number == 2
     assert comparison.filmstrip.count() == 4
     items = [
         (item.attempt_number, item.image_index, item.filename)
@@ -654,6 +655,45 @@ def test_controller_confirmed_generation_selects_attempt_offers_comparison_and_f
         "03.png",
     ]
     assert attempt2.images[0].sha256 == hashlib.sha256(primary).hexdigest()
+
+
+def test_selected_attempt_has_no_stale_compare_offer_button_and_compare_uses_approved_baseline(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("A"),))
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    approve_asset(store, "A", 1)
+
+    workspace = ProductionWorkspace(store=store)
+    controller = make_controller(store, FakeProvider(), workspace=workspace)
+    workspace.select_asset("A")
+    workspace.select_attempt(2)
+    qapp.processEvents()
+
+    from PySide6.QtWidgets import QPushButton
+
+    button_texts = [
+        button.text()
+        for button in controller.center_panel.findChildren(QPushButton)
+    ]
+    assert not any("Compare attempt" in text for text in button_texts)
+
+    assert workspace.compare_action.isEnabled()
+    workspace.compare_action.trigger()
+    qapp.processEvents()
+    assert controller.viewer_stack.currentWidget() is controller.comparison
+    assert controller.comparison.left_attempt is not None
+    assert controller.comparison.left_attempt.attempt_number == 1
+    assert controller.comparison.right_attempt is not None
+    assert controller.comparison.right_attempt.attempt_number == 2
+
+    # Selecting a candidate leaves the comparison; the status row must not
+    # keep claiming that a comparison is still on screen.
+    workspace.candidate_strip.select_attempt(1)
+    qapp.processEvents()
+    assert controller.viewer_stack.currentWidget() is controller.viewer
+    assert not controller.status_text.startswith("Comparing attempt")
 
 
 # ---------------------------------------------------------------------------
@@ -994,8 +1034,6 @@ def test_controller_asset_switch_exits_and_clears_stale_comparison(
     assert controller.comparison.right_attempt is None
     assert controller.comparison.filmstrip.count() == 0
     assert all(canvas.image_path is None for canvas in controller.comparison.canvases())
-    assert controller.comparison_offer is None
-    assert not controller.compare_offer_button.isVisible()
     assert controller.viewer.attempt is None
     assert controller.viewer.filmstrip.count() == 0
 
@@ -1007,8 +1045,6 @@ def test_controller_asset_switch_exits_and_clears_stale_comparison(
     assert controller.viewer.attempt is not None
     assert controller.viewer.attempt.asset_id == "C"
     assert controller.comparison.filmstrip.count() == 0
-    assert controller.comparison_offer is None
-    assert not controller.compare_offer_button.isVisible()
 
 
 def test_controller_hides_workspace_empty_label_after_set_switch_without_selection(

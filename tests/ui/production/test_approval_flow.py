@@ -373,11 +373,11 @@ def test_controller_revoke_confirmation_cancel_commit_read_only_and_refresh(
     workspace.close()
 
 
-def test_earlier_attempt_comparison_offer_and_approval_warning_ack_records(
+def test_earlier_attempt_comparison_uses_approved_baseline_and_approval_warning_ack_records(
     qapp, make_store, asset_factory, add_attempt, approve_asset
 ):
     # Asset output size matches images so there are no warnings; this test
-    # exercises the comparison offer and explicit approval decision.
+    # exercises the comparison baseline and explicit approval decision.
     store = make_store((asset_factory("A", size=(8, 8)),))
     add_attempt(store, "A", number=1, model="test/model")
     add_attempt(store, "A", number=2, model="test/model")
@@ -388,14 +388,14 @@ def test_earlier_attempt_comparison_offer_and_approval_warning_ack_records(
     workspace.select_asset("A")
     controller = ProductionController(store, provider, workspace=workspace)
     assert controller.open_comparison("A", 2) is True
-    offer = controller.comparison_offer
-    assert offer is not None
-    assert offer.attempt_number == 2
-    assert offer.baseline_attempt_number == 1
-    assert offer.baseline_kind == "approved"
+    comparison = controller.comparison
+    assert comparison.left_attempt is not None
+    assert comparison.left_attempt.attempt_number == 1
+    assert comparison.right_attempt is not None
+    assert comparison.right_attempt.attempt_number == 2
     items = [
         (item.attempt_number, item.image_index)
-        for item in controller.comparison.filmstrip_items
+        for item in comparison.filmstrip_items
     ]
     assert items == [(1, 0), (2, 0)]
 

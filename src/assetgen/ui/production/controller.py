@@ -11,7 +11,6 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
-    QPushButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -49,17 +48,7 @@ from assetgen.ui.production.model_picker import ModelPicker
 from assetgen.ui.production.viewer import AttemptViewer, launch_external_viewer
 from assetgen.ui.production.workspace import ProductionWorkspace
 
-__all__ = ["ComparisonOffer", "ProductionController"]
-
-
-@dataclass(frozen=True, slots=True)
-class ComparisonOffer:
-    """Comparison against the closest earlier or approved attempt."""
-
-    asset_id: str
-    attempt_number: int
-    baseline_attempt_number: int
-    baseline_kind: str  # "approved" or "earlier"
+__all__ = ["ProductionController"]
 
 
 @dataclass
@@ -91,7 +80,6 @@ class ProductionController(QObject):
     generation_cancelled = Signal(str, str)
     approval_completed = Signal(str, str, object)
     approval_revoked = Signal(str, str, object)
-    comparison_offered = Signal(str, int, int)
     comparison_opened = Signal(str, int)
     image_selected = Signal(str, int, int)
     model_changed = Signal(str)
@@ -193,7 +181,6 @@ class ProductionController(QObject):
         self._selected_asset_id: str | None = None
         self._current_attempt: AttemptRecord | None = None
         self._comparison_asset_id: str | None = None
-        self._comparison_attempt_number: int | None = None
 
         self.last_prepared: PreparedGeneration | None = None
         self.last_confirmation: GenerationConfirmation | None = None
@@ -201,7 +188,6 @@ class ProductionController(QObject):
         self.last_error: str | None = None
         self.last_approval: Approval | None = None
         self.last_approval_check: Any = None
-        self.comparison_offer: ComparisonOffer | None = None
         self.last_model_picker: ModelPicker | None = None
         self.last_generation_dialog: GenerationDialog | None = None
         self.last_approval_dialog: ApprovalDialog | None = None
@@ -289,11 +275,6 @@ class ProductionController(QObject):
         self.status_label.setObjectName("productionStatusLabel")
         self.status_label.setWordWrap(True)
         top_row.addWidget(self.status_label, 1)
-        self.compare_offer_button = QPushButton("")
-        self.compare_offer_button.setObjectName("compareOfferButton")
-        self.compare_offer_button.setVisible(False)
-        self.compare_offer_button.clicked.connect(self._open_offered_comparison)
-        top_row.addWidget(self.compare_offer_button)
         layout.addLayout(top_row)
 
         self.error_label = QLabel("")
@@ -396,14 +377,8 @@ class ProductionController(QObject):
         self._selected_asset_id = None
         self._current_attempt = None
         self.selected_image = None
-        self.comparison.clear()
-        self.viewer_stack.setCurrentWidget(self.viewer)
-        self._comparison_asset_id = None
-        self._comparison_attempt_number = None
+        self._leave_comparison()
         self.viewer.clear()
-        self.comparison_offer = None
-        self.compare_offer_button.setVisible(False)
-        self.compare_offer_button.setText("")
 
     def _apply_workspace_viewer_preferences(self) -> None:
         if self.workspace is None:
@@ -993,18 +968,10 @@ class ProductionController(QObject):
             self._updating_workspace = False
         self._selected_asset_id = ctx.asset_id
         self._current_attempt = record
+        self._leave_comparison()
         self.viewer.show_attempt(
             self.store, ctx.set_id, record, image_index=0
         )
-        self.viewer_stack.setCurrentWidget(self.viewer)
-        attempts: tuple[AttemptRecord, ...] = ()
-        try:
-            attempts = AttemptRecorder(self.store).list(
-                ctx.set_id, ctx.asset_id
-            )
-        except AssetGenError:
-            attempts = (record,)
-        self._offer_comparison_for(ctx.asset_id, record, attempts)
 
     def _on_generation_failure(
         self, ctx: _GenerationJob, exc: BaseException
@@ -1096,17 +1063,26 @@ class ProductionController(QObject):
     # Comparison and viewer
     # ------------------------------------------------------------------
 
+    def _leave_comparison(self) -> None:
+        """Return to the single-attempt viewer and clear comparison state.
+
+        The comparison status message is cleared too: it must not linger once
+        the comparison view has been left.
+        """
+
+        self.comparison.clear()
+        self.viewer_stack.setCurrentWidget(self.viewer)
+        self._comparison_asset_id = None
+        if self.status_text.startswith("Comparing attempt "):
+            self._set_status("Ready")
+
     def _on_asset_selected(self, asset_id: str) -> None:
         if self._updating_workspace:
             return
         self._selected_asset_id = asset_id
         # Selecting another asset always exits the previous comparison: stale
-        # comparison images must never linger in the center pane, and offered
-        # comparisons for the new asset stay behind an explicit user action.
-        self.comparison.clear()
-        self.viewer_stack.setCurrentWidget(self.viewer)
-        self._comparison_asset_id = None
-        self._comparison_attempt_number = None
+        # comparison images must never linger in the center pane.
+        self._leave_comparison()
         set_id = self._active_set_id()
         recorder = AttemptRecorder(self.store)
         try:
@@ -1116,9 +1092,6 @@ class ProductionController(QObject):
         if not attempts:
             self._current_attempt = None
             self.viewer.clear()
-            self.comparison_offer = None
-            self.compare_offer_button.setVisible(False)
-            self.compare_offer_button.setText("")
             return
         target_number = getattr(self.workspace, "selected_attempt_number", None)
         target = next(
@@ -1142,7 +1115,6 @@ class ProductionController(QObject):
             target = attempts[-1]
         self._current_attempt = target
         self.viewer.show_attempt(self.store, set_id, target, image_index=0)
-        self._offer_comparison_for(asset_id, target, attempts)
 
     def _on_attempt_selected(self, attempt_number: int) -> None:
         if self._updating_workspace or self._disposed:
@@ -1167,12 +1139,8 @@ class ProductionController(QObject):
             return
         self._selected_asset_id = asset_id
         self._current_attempt = target
-        self.comparison.clear()
-        self.viewer_stack.setCurrentWidget(self.viewer)
-        self._comparison_asset_id = None
-        self._comparison_attempt_number = None
+        self._leave_comparison()
         self.viewer.show_attempt(self.store, set_id, target, image_index=0)
-        self._offer_comparison_for(asset_id, target, attempts)
 
     def _on_comparison_image_selected(
         self, attempt_number: int, image_index: int
@@ -1205,59 +1173,6 @@ class ProductionController(QObject):
         if earlier:
             return earlier[-1], "earlier"
         return None
-
-    def _offer_comparison_for(
-        self, asset_id: str, target: AttemptRecord, attempts: tuple[AttemptRecord, ...]
-    ) -> None:
-        baseline = self._choose_baseline(asset_id, target, attempts)
-        if baseline is None:
-            self.comparison.clear()
-            self.comparison_offer = None
-            self._comparison_asset_id = None
-            self._comparison_attempt_number = None
-            self.compare_offer_button.setVisible(False)
-            self.compare_offer_button.setText("")
-            return
-        baseline_attempt, kind = baseline
-        self.comparison_offer = ComparisonOffer(
-            asset_id=asset_id,
-            attempt_number=target.attempt_number,
-            baseline_attempt_number=baseline_attempt.attempt_number,
-            baseline_kind=kind,
-        )
-        if kind == "approved":
-            text = (
-                f"Compare attempt {target.attempt_number} with approved attempt "
-                f"{baseline_attempt.attempt_number}"
-            )
-        else:
-            text = (
-                f"Compare attempt {target.attempt_number} with attempt "
-                f"{baseline_attempt.attempt_number}"
-            )
-        self.compare_offer_button.setText(text)
-        self.compare_offer_button.setVisible(True)
-        self.comparison.set_attempts(
-            self.store,
-            baseline_attempt,
-            target,
-            history=attempts,
-        )
-        self._comparison_asset_id = asset_id
-        self._comparison_attempt_number = target.attempt_number
-        self.comparison_offered.emit(
-            asset_id, target.attempt_number, baseline_attempt.attempt_number
-        )
-
-    def _open_offered_comparison(self) -> None:
-        offer = self.comparison_offer
-        if offer is None:
-            return
-        self.open_comparison(
-            offer.asset_id,
-            offer.attempt_number,
-            offer.baseline_attempt_number,
-        )
 
     def open_comparison(
         self,
@@ -1301,24 +1216,6 @@ class ProductionController(QObject):
                 self._set_status("No earlier attempt or approval to compare against.")
                 return False
             baseline, kind = chosen
-        self.comparison_offer = ComparisonOffer(
-            asset_id=asset_id,
-            attempt_number=target.attempt_number,
-            baseline_attempt_number=baseline.attempt_number,
-            baseline_kind=kind,
-        )
-        if kind == "approved":
-            text = (
-                f"Compare attempt {target.attempt_number} with approved attempt "
-                f"{baseline.attempt_number}"
-            )
-        else:
-            text = (
-                f"Compare attempt {target.attempt_number} with attempt "
-                f"{baseline.attempt_number}"
-            )
-        self.compare_offer_button.setText(text)
-        self.compare_offer_button.setVisible(True)
         self.comparison.set_attempts(
             self.store,
             baseline,
@@ -1326,7 +1223,6 @@ class ProductionController(QObject):
             history=attempts,
         )
         self._comparison_asset_id = asset_id
-        self._comparison_attempt_number = target.attempt_number
         self.viewer_stack.setCurrentWidget(self.comparison)
         self._set_status(
             f"Comparing attempt {target.attempt_number} with "
@@ -1520,16 +1416,9 @@ class ProductionController(QObject):
             self._updating_workspace = False
         self._selected_asset_id = asset.id
         self._current_attempt = attempt
-        self.viewer_stack.setCurrentWidget(self.viewer)
+        self._leave_comparison()
         self.viewer.show_attempt(self.store, set_id, attempt, image_index=0)
         self._sync_queue_controls()
-        attempts: tuple[AttemptRecord, ...] = ()
-        try:
-            attempts = AttemptRecorder(self.store).list(set_id, asset.id)
-        except AssetGenError:
-            attempts = (attempt,)
-        if attempts:
-            self._offer_comparison_for(asset.id, attempt, attempts)
         return True
 
     # ------------------------------------------------------------------
