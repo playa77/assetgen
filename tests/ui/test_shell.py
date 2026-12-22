@@ -325,17 +325,19 @@ def test_api_key_field_is_hidden_and_never_written_to_settings_or_files(
     service = _credentials(fake)
     window = MainWindow(settings=settings, credentials=service)
     try:
-        assert window.api_key_edit.echoMode() == QLineEdit.EchoMode.Password
-        assert window.api_key_edit.text() == ""
+        dialog = window.settings_dialog
+        assert dialog is not None
+        assert dialog.api_key_edit.echoMode() == QLineEdit.EchoMode.Password
+        assert dialog.api_key_edit.text() == ""
         secret = "sk-or-session-secret-marker-123"
-        window.api_key_edit.setText(secret)
-        window.api_key_remember.setChecked(False)
-        window.api_key_save_button.click()
+        dialog.api_key_edit.setText(secret)
+        dialog.api_key_remember.setChecked(False)
+        dialog.api_key_save_button.click()
         assert service.get_openrouter_key() == secret
         assert fake.set_calls == 0
         assert fake.passwords == {}
-        assert window.api_key_edit.text() == ""
-        assert secret not in window.api_key_status_label.text()
+        assert dialog.api_key_edit.text() == ""
+        assert secret not in dialog.api_key_status_label.text()
 
         # A fresh hidden session does not recover a non-remembered key.
         fresh = CredentialService(env={}, keyring_backend=FakeKeyring())
@@ -367,20 +369,22 @@ def test_api_key_entry_uses_keyring_and_environment_precedence(
         credentials=service,
     )
     try:
+        dialog = window.settings_dialog
+        assert dialog is not None
         remembered = "sk-or-keyring-secret-456"
-        window.api_key_edit.setText(remembered)
-        window.api_key_remember.setChecked(True)
-        window.api_key_save_button.click()
+        dialog.api_key_edit.setText(remembered)
+        dialog.api_key_remember.setChecked(True)
+        dialog.api_key_save_button.click()
         assert fake.passwords[_SECRET_KEYRING] == remembered
         assert service.get_openrouter_key() == remembered
-        assert window.api_key_edit.text() == ""
-        assert remembered not in window.api_key_status_label.text()
+        assert dialog.api_key_edit.text() == ""
+        assert remembered not in dialog.api_key_status_label.text()
 
         # A new service instance resolves the remembered key from the keyring.
         reader = CredentialService(env={}, keyring_backend=fake)
         assert reader.get_openrouter_key() == remembered
 
-        window.api_key_clear_button.click()
+        dialog.api_key_clear_button.click()
         assert service.get_openrouter_key() is None
         assert reader.get_openrouter_key() is None
         assert _SECRET_KEYRING not in fake.passwords
@@ -397,13 +401,15 @@ def test_api_key_entry_uses_keyring_and_environment_precedence(
         credentials=env_service,
     )
     try:
+        env_dialog = env_window.settings_dialog
+        assert env_dialog is not None
         assert env_service.get_openrouter_key() == "env-secret-789"
-        env_window.api_key_edit.setText("session-below-env")
-        env_window.api_key_remember.setChecked(False)
-        env_window.api_key_save_button.click()
+        env_dialog.api_key_edit.setText("session-below-env")
+        env_dialog.api_key_remember.setChecked(False)
+        env_dialog.api_key_save_button.click()
         assert env_service.get_openrouter_key() == "env-secret-789"
         assert _SECRET_KEYRING not in env_fake.passwords
-        env_window.api_key_clear_button.click()
+        env_dialog.api_key_clear_button.click()
         assert env_service.get_openrouter_key() == "env-secret-789"
         env_window.resize(1000, 700)
         _wait_until(
@@ -418,6 +424,129 @@ def test_api_key_entry_uses_keyring_and_environment_precedence(
             assert secret not in settings_text
     finally:
         env_window.close()
+
+
+def test_settings_dialog_opens_from_header_with_or_without_project(qapp, tmp_path):
+    settings = AppSettings.load(tmp_path / "settings.json")
+    launcher = ProjectLauncher(settings, credentials=_credentials())
+    window = launcher.window
+    try:
+        window.show()
+        qapp.processEvents()
+        assert window.open_settings_button.text().startswith("Settings")
+        assert window.open_settings_button.isVisible() or not window.isHidden()
+        dialog = window.open_settings_dialog()
+        assert dialog is not None
+        assert dialog is window.settings_dialog
+        assert dialog.isVisible()
+        assert not dialog.isModal()
+        dialog.close()
+        launcher.create_project(tmp_path / "Settings.assetgen", "Settings")
+        reopened = window.open_settings_dialog()
+        assert reopened is dialog
+        assert dialog.isVisible()
+    finally:
+        launcher.close_project()
+        window.close()
+
+
+def test_settings_dialog_save_applies_theme_model_viewer_and_invalidates_provider(
+    qapp, tmp_path
+):
+    from assetgen.acceptance import RecordingImageProvider
+    from assetgen.ui.theme import ThemeManager
+
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(dumps_json({"future_keep": "kept"}), encoding="utf-8")
+    settings = AppSettings.load(settings_path)
+    provider = RecordingImageProvider()
+    launcher = ProjectLauncher(
+        settings,
+        credentials=_credentials(),
+        provider_factory=lambda: provider,
+    )
+    window = launcher.window
+    try:
+        launcher.create_project(tmp_path / "Live.assetgen", "Live")
+        controller = window.production_controller
+        assert controller is not None
+        cached = controller._ensure_provider()
+        assert cached is provider
+        dialog = window.open_settings_dialog()
+        assert dialog is not None
+        dialog.base_url_edit.setText("https://gateway.example.invalid/api/v1/")
+        dialog.default_model_edit.setText("new/default")
+        dialog.theme_combo.setCurrentIndex(dialog.theme_combo.findData("dark"))
+        dialog.viewer_edit.setText("feh --fullscreen")
+        dialog.save_button.click()
+        qapp.processEvents()
+        saved = AppSettings.load(settings_path)
+        assert saved.base_url == "https://gateway.example.invalid/api/v1"
+        assert saved.model_id == "new/default"
+        assert saved.theme == "dark"
+        assert saved.viewer == "feh --fullscreen"
+        assert loads_json(settings_path.read_text(encoding="utf-8"))["future_keep"] == "kept"
+        assert ThemeManager.current_mode() == "dark"
+        assert window.theme_selector.currentData() == "dark"
+        assert window.model_label.text() == "Model: new/default"
+        assert controller.chosen_model_id == "new/default"
+        assert window.project_workspace.viewer_edit.text() == "feh --fullscreen"
+        assert controller._provider is None
+        assert controller._catalog is None
+        assert controller._generation_service is None
+    finally:
+        launcher.close_project()
+        window.close()
+        ThemeManager.apply("system")
+
+
+def test_settings_dialog_does_not_revert_external_model_or_viewer_changes(
+    qapp, tmp_path
+):
+    settings = AppSettings.load(tmp_path / "settings.json")
+    settings.model_id = "old/model"
+    settings.viewer = "old-viewer"
+    settings.save()
+    launcher = ProjectLauncher(settings, credentials=_credentials())
+    window = launcher.window
+    try:
+        launcher.create_project(tmp_path / "Sync.assetgen", "Sync")
+        dialog = window.open_settings_dialog()
+        assert dialog is not None
+        controller = window.production_controller
+        assert controller is not None
+        controller.apply_default_model("picked/model")
+        qapp.processEvents()
+        assert dialog.default_model_edit.text() == "picked/model"
+        window.project_workspace.viewer_edit.setText("project-viewer")
+        assert window.project_workspace.save_viewer_preference() is True
+        qapp.processEvents()
+        assert dialog.viewer_edit.text() == "project-viewer"
+        dialog.save_button.click()
+        qapp.processEvents()
+        saved = AppSettings.load(settings.path)
+        assert saved.model_id == "picked/model"
+        assert saved.viewer == "project-viewer"
+    finally:
+        launcher.close_project()
+        window.close()
+
+
+def test_settings_dialog_invalid_endpoint_shows_error_and_preserves_file(qapp, tmp_path):
+    settings = AppSettings.load(tmp_path / "settings.json")
+    settings.save()
+    before = (tmp_path / "settings.json").read_bytes()
+    launcher = ProjectLauncher(settings, credentials=_credentials())
+    window = launcher.window
+    try:
+        dialog = window.open_settings_dialog()
+        assert dialog is not None
+        dialog.base_url_edit.setText("not-a-url")
+        dialog.save_button.click()
+        assert not dialog.error_label.isHidden()
+        assert (tmp_path / "settings.json").read_bytes() == before
+    finally:
+        window.close()
 
 
 def test_project_launcher_landing_recent_projects_create_and_reopen(
