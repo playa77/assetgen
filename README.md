@@ -75,7 +75,7 @@ shows the active set selector, approved/total progress, the chosen model (or
   prompt, model picker, preflight/generation confirmation, approval, approval
   revocation with confirmation, queued-generation cancellation, and
   missing-reference group copy with preview/plan hash confirmation. The
-  selected candidate persists per asset.
+  selected candidate persists with the selected asset for each set.
 - **Review** — reviewer queue, attempt selection, second-review assignment,
   attributed approval and revocation, and committed review history.
 - **Inventory** — structured and raw inventory editing, line-level validation

@@ -256,6 +256,7 @@ class ProductionController(QObject):
                 (getattr(workspace, "asset_selected", None), self._on_asset_selected),
                 (getattr(workspace, "attempt_selected", None), self._on_attempt_selected),
                 (getattr(workspace, "next_requested", None), self._on_next_requested),
+                (getattr(workspace, "set_loaded", None), self._on_workspace_set_loaded),
             ):
                 if signal is not None and slot is not None:
                     try:
@@ -319,9 +320,10 @@ class ProductionController(QObject):
                 while host_layout.count():
                     item = host_layout.takeAt(0)
                     widget = item.widget() if item is not None else None
-                    if widget is not None:
+                    if widget is not None and widget is not self.center_panel:
                         widget.setVisible(False)
                 host_layout.addWidget(self.center_panel, 1)
+                self.center_panel.show()
             empty_label = getattr(workspace, "viewer_empty_label", None)
             if empty_label is not None:
                 empty_label.setVisible(False)
@@ -374,9 +376,17 @@ class ProductionController(QObject):
 
     def _on_workspace_set_loaded(self, _set_id: str) -> None:
         self._apply_workspace_viewer_preferences()
+        workspace = self.workspace
+        empty_label = (
+            getattr(workspace, "viewer_empty_label", None)
+            if workspace is not None
+            else None
+        )
+        if empty_label is not None:
+            empty_label.setVisible(False)
         selected = (
-            getattr(self.workspace, "selected_asset_id", None)
-            if self.workspace is not None
+            getattr(workspace, "selected_asset_id", None)
+            if workspace is not None
             else None
         )
         if selected:
@@ -385,6 +395,7 @@ class ProductionController(QObject):
             return
         self._selected_asset_id = None
         self._current_attempt = None
+        self.selected_image = None
         self.comparison.clear()
         self.viewer_stack.setCurrentWidget(self.viewer)
         self._comparison_asset_id = None
@@ -412,7 +423,18 @@ class ProductionController(QObject):
             if isinstance(mode, str):
                 self.set_viewer_background(mode)
             zoom = prefs.get("viewer_zoom")
-            if isinstance(zoom, (int, float)) and not isinstance(zoom, bool):
+            fit = prefs.get("viewer_fit")
+            if not isinstance(fit, bool):
+                fit = not (
+                    isinstance(zoom, (int, float))
+                    and not isinstance(zoom, bool)
+                    and float(zoom) != 1.0
+                )
+            if fit:
+                fit_to_window = getattr(self.viewer.canvas, "fit_to_window", None)
+                if callable(fit_to_window):
+                    fit_to_window()
+            elif isinstance(zoom, (int, float)) and not isinstance(zoom, bool):
                 try:
                     self.viewer.canvas.set_zoom(float(zoom), emit=False)
                 except ValueError:
@@ -442,7 +464,12 @@ class ProductionController(QObject):
         if self.workspace is not None and hasattr(
             self.workspace, "set_viewer_preferences"
         ):
-            self.workspace.set_viewer_preferences(zoom=float(scale))
+            if bool(getattr(self.viewer.canvas, "is_fit_mode", False)):
+                self.workspace.set_viewer_preferences(fit=True)
+            else:
+                self.workspace.set_viewer_preferences(
+                    fit=False, zoom=float(scale)
+                )
 
     def _on_comparison_mode_changed(self, mode: str) -> None:
         if self._applying_viewer_preferences:

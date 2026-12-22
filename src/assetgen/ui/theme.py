@@ -237,10 +237,6 @@ QToolButton:disabled {
 QToolButton:focus {
     border: 1px solid $focus;
 }
-QToolButton::menu-indicator {
-    image: none;
-    width: 0px;
-}
 QLabel[badge="approved"] {
     background-color: $accent;
     color: $on_accent;
@@ -412,7 +408,9 @@ class ThemeManager:
         resolved = cls.resolve_mode(validated)
         tokens = dict(PALETTES[resolved])
         app.setPalette(cls.palette(resolved))
-        app.setStyleSheet(_STYLESHEET.substitute(tokens))
+        stylesheet = _STYLESHEET.substitute(tokens)
+        if isinstance(app, QApplication) and app.styleSheet() != stylesheet:
+            app.setStyleSheet(stylesheet)
         app.setProperty("assetgen_theme_mode", validated)
         app.setProperty("assetgen_theme_resolved", resolved)
         cls._mode = validated

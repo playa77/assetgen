@@ -15,7 +15,7 @@ from assetgen.ui.controllers import MutationGate
 from assetgen.ui.main_window import MainWindow
 from assetgen.ui.production import ProductionWorkspace
 from assetgen.ui.production.workspace import WORKSPACE_STATE_KEY
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeySequence, QTextCursor
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
@@ -1076,6 +1076,8 @@ def test_workspace_candidate_right_click_selects_clicked_card_before_approval(
     assert approved.count() == 1
     assert tuple(approved.at(0)) == (1,)
     assert workspace.selected_attempt_number == 1
+    # Deliver deferred menu deletions before the workspace is destroyed.
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     workspace.close()
 
 
@@ -1165,3 +1167,136 @@ def test_production_preview_canvas_is_large_in_main_window(
     finally:
         window.close()
         qapp.processEvents()
+
+
+def test_default_viewer_fit_shows_whole_large_image_and_explicit_zoom_persists(
+    qapp, tmp_path, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A", size=(1024, 1024)),))
+    add_attempt(
+        store,
+        "A",
+        number=1,
+        images=(
+            ProviderImage(
+                png_bytes(size=(1024, 1024), color=(80, 140, 100, 255)),
+                "image/png",
+            ),
+        ),
+    )
+    settings_path = tmp_path / "settings.json"
+    settings = AppSettings.load(settings_path)
+    window = MainWindow(
+        settings=settings,
+        credentials=CredentialService(env={}, keyring_backend=None),
+    )
+    reopened = None
+    try:
+        window.resize(1440, 900)
+        window.set_project(store)
+        window.show()
+        qapp.processEvents()
+        workspace = window.production_workspace
+        controller = window.production_controller
+        assert workspace is not None and controller is not None
+        workspace.select_asset("A")
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not controller.viewer.canvas.has_image:
+            qapp.processEvents()
+            time.sleep(0.01)
+        qapp.processEvents()
+        canvas = controller.viewer.canvas
+        assert canvas.has_image
+        assert canvas.image_size.width() == 1024
+        assert canvas.is_fit_mode is True
+        assert canvas.horizontalScrollBar().maximum() == 0
+        assert canvas.verticalScrollBar().maximum() == 0
+        assert canvas.zoom_factor < 1.0
+
+        canvas.set_zoom(1.5)
+        qapp.processEvents()
+        assert canvas.is_fit_mode is False
+        workspace.persist_state()
+        qapp.processEvents()
+        project_uuid = store.load_config().project_uuid
+        saved_state = AppSettings.load(settings_path).window_state[
+            WORKSPACE_STATE_KEY
+        ]["projects"][project_uuid]["sets"]["original"]
+        assert saved_state["viewer_fit"] is False
+        assert saved_state["viewer_zoom"] == 1.5
+        window.close()
+        qapp.processEvents()
+        window = None
+
+        saved = AppSettings.load(settings_path)
+        reopened = MainWindow(
+            settings=saved,
+            credentials=CredentialService(env={}, keyring_backend=None),
+        )
+        reopened.resize(1440, 900)
+        reopened.set_project(store)
+        reopened.show()
+        qapp.processEvents()
+        reopened_controller = reopened.production_controller
+        assert reopened_controller is not None
+        reopened_canvas = reopened_controller.viewer.canvas
+        assert reopened_canvas.is_fit_mode is False
+        assert abs(reopened_canvas.zoom_factor - 1.5) < 1e-6
+    finally:
+        for widget in (reopened, window):
+            if widget is not None:
+                try:
+                    widget.close()
+                except Exception:
+                    pass
+        qapp.processEvents()
+
+
+def test_legacy_workspace_state_without_viewer_fit_derives_fit_from_zoom(
+    qapp, tmp_path, make_store, asset_factory
+):
+    store = make_store((asset_factory("A"),))
+    project_uuid = store.load_config().project_uuid
+    for index, (zoom, expected_fit) in enumerate(((1.0, True), (1.75, False))):
+        settings = AppSettings.load(tmp_path / f"legacy-{index}.json")
+        settings.window_state = {
+            WORKSPACE_STATE_KEY: {
+                "projects": {
+                    project_uuid: {
+                        "schema_version": 1,
+                        "sets": {"original": {"viewer_zoom": zoom}},
+                    }
+                }
+            }
+        }
+        settings.save()
+        workspace = ProductionWorkspace(store=store, settings=settings)
+        prefs = workspace.viewer_preferences()
+        assert prefs["viewer_fit"] is expected_fit
+        assert prefs["viewer_zoom"] == zoom
+        workspace.close()
+
+
+def test_candidate_approve_request_ignores_invalid_and_already_approved_targets(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("A"),))
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    approve_asset(store, "A", 1)
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    assert workspace.selected_attempt_number == 1
+    approved = QSignalSpy(workspace.approve_requested)
+
+    workspace._on_candidate_approve_requested(1)
+    assert approved.count() == 0
+    workspace._on_candidate_approve_requested(99)
+    assert approved.count() == 0
+    assert workspace.selected_attempt_number == 1
+
+    workspace._on_candidate_approve_requested(2)
+    assert approved.count() == 1
+    assert tuple(approved.at(0)) == (2,)
+    assert workspace.selected_attempt_number == 2
+    workspace.close()

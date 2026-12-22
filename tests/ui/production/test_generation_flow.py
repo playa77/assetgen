@@ -1011,6 +1011,32 @@ def test_controller_asset_switch_exits_and_clears_stale_comparison(
     assert not controller.compare_offer_button.isVisible()
 
 
+def test_controller_hides_workspace_empty_label_after_set_switch_without_selection(
+    qapp, make_store, asset_factory, add_attempt
+):
+    from assetgen.sets import SetService
+
+    store = make_store((asset_factory("A"),))
+    add_attempt(store, "A", number=1)
+    workspace = ProductionWorkspace(store=store)
+    workspace.show()
+    qapp.processEvents()
+    workspace.select_asset("A")
+    controller = make_controller(store, FakeProvider(), workspace=workspace)
+    qapp.processEvents()
+    assert workspace.viewer_empty_label.isHidden()
+    assert controller.selected_image is None
+
+    SetService(store).create_empty("Empty")
+    assert workspace.switch_set("empty") is True
+    qapp.processEvents()
+    assert workspace.selected_asset_id is None
+    assert workspace.viewer_empty_label.isVisible() is False
+    assert controller.selected_image is None
+    controller.dispose()
+    workspace.close()
+
+
 def test_visible_workspace_choose_model_action_reopens_picker_after_choice(
     qapp, make_store, asset_factory
 ):

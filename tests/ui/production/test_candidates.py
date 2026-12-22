@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEvent, QRect, QSize, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QStyleOptionViewItem
+from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
 
 from assetgen.ui.production import CandidateStrip
-from assetgen.ui.production.candidates import CandidateListModel
+from assetgen.ui.production.candidates import (
+    CandidateCardDelegate,
+    CandidateListModel,
+)
 from assetgen.ui.production.viewer import ImageLoader
 from assetgen.ui.production.viewmodels import (
     CandidateItemData,
     build_candidate_items,
 )
+from assetgen.ui.theme import ThemeManager
 
 
 def _menu_action(menu, object_name: str):
@@ -267,3 +272,59 @@ def test_candidate_strip_right_click_selects_then_approves_without_blocking(
     QTest.keyClick(strip.list_view, Qt.Key.Key_Menu)
     qapp.processEvents()
     assert len(exec_calls) == calls_before + 1
+    # Deliver deferred menu deletions while the strip still owns the menus.
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+def test_candidate_delegate_paints_accent_border_on_approved_unselected_card(qapp):
+    ThemeManager.apply("light")
+    try:
+        approved = CandidateItemData(
+            attempt_number=1,
+            asset_id="A",
+            image_path=None,
+            model="test/model",
+            timestamp="2026-01-01T00:00:00+00:00",
+            width=8,
+            height=8,
+            cost_text="$0.0125",
+            is_approved=True,
+            is_latest=False,
+        )
+        plain = CandidateItemData(
+            attempt_number=2,
+            asset_id="A",
+            image_path=None,
+            model="test/model",
+            timestamp="2026-01-01T00:00:00+00:00",
+            width=8,
+            height=8,
+            cost_text="$0.0125",
+            is_approved=False,
+            is_latest=True,
+        )
+        model = CandidateListModel((approved, plain))
+        delegate = CandidateCardDelegate()
+
+        def paint(row: int) -> QImage:
+            image = QImage(164, 118, QImage.Format.Format_ARGB32)
+            image.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(image)
+            option = QStyleOptionViewItem()
+            option.rect = QRect(0, 0, 164, 118)
+            option.state = QStyle.StateFlag.State_Enabled
+            try:
+                delegate.paint(painter, option, model.index(row, 0))
+            finally:
+                painter.end()
+            return image
+
+        approved_image = paint(0)
+        plain_image = paint(1)
+        accent = QColor(ThemeManager.tokens()["accent"])
+        assert not approved_image.isNull()
+        assert not plain_image.isNull()
+        assert approved_image.pixelColor(1, 60) == accent
+        assert plain_image.pixelColor(1, 60) != accent
+    finally:
+        ThemeManager.apply("system")

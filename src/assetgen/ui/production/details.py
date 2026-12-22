@@ -187,9 +187,12 @@ class AssetDetailsPane(QWidget):
         self.status_label = QLabel("Status: —")
         self.status_label.setObjectName("assetStatusLabel")
         self.status_label.setProperty("badge", "pending")
+        self.status_label.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
         header.addWidget(self.asset_id_label)
         header.addWidget(self.title_label)
-        header.addWidget(self.status_label)
+        header.addWidget(self.status_label, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addLayout(header)
 
         # Selected attempt (read-only historical candidate view) ---------
@@ -207,8 +210,13 @@ class AssetDetailsPane(QWidget):
         self.attempt_status_label = QLabel("")
         self.attempt_status_label.setObjectName("attemptStatusLabel")
         self.attempt_status_label.setProperty("badge", "pending")
+        self.attempt_status_label.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
         self.attempt_status_label.setVisible(False)
-        attempt_layout.addWidget(self.attempt_status_label)
+        attempt_layout.addWidget(
+            self.attempt_status_label, 0, Qt.AlignmentFlag.AlignLeft
+        )
         attempt_grid = QGridLayout()
         attempt_grid.setContentsMargins(0, 0, 0, 0)
         attempt_grid.setHorizontalSpacing(10)
@@ -363,6 +371,7 @@ class AssetDetailsPane(QWidget):
         self.approve_button.setToolTip("Approve the selected or latest attempt (A)")
         self.revoke_button = QPushButton("Revoke approval")
         self.revoke_button.setObjectName("revokeApprovalButton")
+        self.revoke_button.setProperty("danger", True)
         self.revoke_button.setToolTip(
             "Revoke the active approval while retaining masters, exports, and external files"
         )
@@ -659,19 +668,23 @@ class AssetDetailsPane(QWidget):
         for entry in entries:
             row_widget = QWidget()
             row_widget.setObjectName(f"referenceRow_{entry.asset_id}")
-            row_layout = QHBoxLayout(row_widget)
+            row_layout = QVBoxLayout(row_widget)
             row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(6)
+            row_layout.setSpacing(4)
+
+            top_row = QHBoxLayout()
+            top_row.setSpacing(6)
             thumbnail = QLabel()
             thumbnail.setFixedSize(56, 56)
             thumbnail.setAlignment(Qt.AlignmentFlag.AlignCenter)
             thumbnail.setPixmap(self._thumbnail_for(entry.thumbnail_path))
             thumbnail.setToolTip(f"{entry.asset_id} reference thumbnail")
-            row_layout.addWidget(thumbnail)
+            top_row.addWidget(thumbnail)
 
             info_layout = QVBoxLayout()
             info_layout.setSpacing(1)
             id_label = QLabel(entry.asset_id)
+            id_label.setWordWrap(True)
             id_font = QFont(id_label.font())
             id_font.setBold(True)
             id_label.setFont(id_font)
@@ -684,7 +697,8 @@ class AssetDetailsPane(QWidget):
                 issues.setWordWrap(True)
                 issues.setObjectName(f"referenceIssue_{entry.asset_id}")
                 info_layout.addWidget(issues)
-            row_layout.addLayout(info_layout, 1)
+            top_row.addLayout(info_layout, 1)
+            row_layout.addLayout(top_row)
 
             actions_layout = QVBoxLayout()
             actions_layout.setSpacing(2)
@@ -695,6 +709,10 @@ class AssetDetailsPane(QWidget):
                 navigate_button.setToolTip(
                     f"Select {entry.asset_id} in the asset browser"
                 )
+                navigate_button.setSizePolicy(
+                    QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+                )
+                navigate_button.setMinimumWidth(0)
                 navigate_button.clicked.connect(
                     lambda checked=False, ref_id=entry.asset_id: self.reference_navigate_requested.emit(
                         ref_id
@@ -710,6 +728,10 @@ class AssetDetailsPane(QWidget):
                 button.setObjectName(
                     f"referenceGroupCopy_{entry.asset_id}_{option.source_set}"
                 )
+                button.setSizePolicy(
+                    QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+                )
+                button.setMinimumWidth(0)
                 preview = option.preview
                 if preview is not None:
                     count = len(getattr(preview, "approved_members", ()))
@@ -731,7 +753,8 @@ class AssetDetailsPane(QWidget):
                 actions_layout.addWidget(button)
                 copy_buttons.append(button)
                 self._group_copy_buttons.append(button)
-            row_layout.addLayout(actions_layout)
+            if actions_layout.count():
+                row_layout.addLayout(actions_layout)
             self.references_layout.addWidget(row_widget)
             self._reference_widgets[entry.asset_id] = {
                 "container": row_widget,

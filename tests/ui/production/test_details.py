@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from assetgen.domain.models import Alpha, ImageFormat
+from assetgen.domain.models import Alpha, GroupDefinition, ImageFormat
 from assetgen.project.working import WorkingRepository
 from assetgen.sets import SetService
 from assetgen.ui.controllers import MutationGate
@@ -13,7 +13,7 @@ from assetgen.ui.production.viewmodels import attempt_display
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QFocusEvent, QPixmap, QTextCursor
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QLabel, QPushButton, QSizePolicy
 
 
 def test_details_pane_displays_requirements_and_acceptance(
@@ -107,6 +107,15 @@ def test_details_pinned_actions_and_selected_candidate_status(
     qapp.processEvents()
 
     assert details.actions_bar.isVisible()
+    assert details.revoke_button.property("danger") is True
+    assert (
+        details.status_label.sizePolicy().horizontalPolicy()
+        == QSizePolicy.Policy.Maximum
+    )
+    assert (
+        details.attempt_status_label.sizePolicy().horizontalPolicy()
+        == QSizePolicy.Policy.Maximum
+    )
     for button in (
         details.generate_button,
         details.approve_button,
@@ -158,6 +167,57 @@ def test_details_content_fits_declared_minimum_width_without_horizontal_overflow
     assert content.width() <= viewport_width
     assert details.scroll_area.horizontalScrollBar().maximum() == 0
     details.close()
+
+
+def test_missing_reference_group_copy_fits_narrow_details_width(
+    qapp, make_store, add_attempt, approve_asset, groups, asset_factory
+):
+    long_group = "character/very-long-group-id-that-would-overflow-a-details-pane"
+    long_set = "Backup With A Very Long Set Name For Overflow"
+    group_defs = groups + (
+        GroupDefinition(
+            id=long_group,
+            display_name="Long group",
+            aliases=(),
+            description="Long group used to test narrow details rows.",
+        ),
+    )
+    assets = (
+        asset_factory("BG01", order=10, kind="background", groups=(long_group,)),
+        asset_factory("BG02", order=20, kind="background", groups=(long_group,)),
+        asset_factory(
+            "TARGET",
+            order=30,
+            kind="sprite",
+            references=("BG01", "BG02"),
+        ),
+    )
+    store = make_store(assets, groups_=group_defs)
+    add_attempt(store, "BG01", number=1)
+    approve_asset(store, "BG01", 1)
+    backup = SetService(store).create_empty(long_set)
+    assert len(backup.set_id) > 20
+    add_attempt(store, "BG02", number=1, set_id=backup.set_id)
+    approve_asset(store, "BG02", 1, set_id=backup.set_id)
+
+    for width in (400, 340):
+        details = AssetDetailsPane()
+        details.resize(width, 700)
+        details.show()
+        details.set_asset(store, "original", "TARGET")
+        qapp.processEvents()
+        viewport_width = details.scroll_area.viewport().width()
+        content = details.scroll_area.widget()
+        assert content.minimumSizeHint().width() <= viewport_width
+        assert content.width() <= viewport_width
+        assert details.scroll_area.horizontalScrollBar().maximum() == 0
+        copy_buttons = details.reference_widgets["BG02"]["group_copy_buttons"]
+        assert len(copy_buttons) == 1
+        assert "copy" in copy_buttons[0].text().lower()
+        assert long_group in copy_buttons[0].text()
+        assert backup.set_id in copy_buttons[0].text()
+        assert copy_buttons[0].width() <= viewport_width
+        details.close()
 
 
 def test_workspace_details_attempt_status_badge_tracks_approved_candidate(

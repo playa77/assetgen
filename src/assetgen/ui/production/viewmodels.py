@@ -539,10 +539,10 @@ def build_candidate_items(
                 set_id, asset_id, attempt.attempt_number
             )
             primary_path = safe_join(attempt_dir, attempt.primary_image.filename)
+            if primary_path.is_file():
+                image_path = primary_path
         except (IntegrityError, ValidationFailed, OSError):
-            primary_path = None
-        if primary_path is not None and primary_path.is_file():
-            image_path = primary_path
+            image_path = None
         primary = attempt.primary_image
         cost_text = (
             "unknown"

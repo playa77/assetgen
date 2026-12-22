@@ -48,7 +48,7 @@ from assetgen.ui.production.viewmodels import (
 )
 
 WORKSPACE_STATE_KEY = "production_workspace"
-STATE_SCHEMA_VERSION = 1
+STATE_SCHEMA_VERSION = 2
 DEFAULT_SPLITTER_SIZES: tuple[int, int, int] = (280, 620, 400)
 PROMPT_SAVE_CONFLICT_MESSAGE = (
     "Save conflict: the working prompt changed outside this editor. "
@@ -75,6 +75,7 @@ def _default_set_state() -> dict[str, Any]:
         "splitter_sizes": None,
         "viewer_background": "checkerboard",
         "viewer_zoom": 1.0,
+        "viewer_fit": True,
         "comparison_mode": "side_by_side",
     }
 
@@ -132,12 +133,20 @@ def _sanitize_set_state(value: Any) -> dict[str, Any]:
     ):
         state["viewer_background"] = background
     zoom = value.get("viewer_zoom")
-    if (
+    zoom_valid = (
         isinstance(zoom, (int, float))
         and not isinstance(zoom, bool)
         and 0.05 <= float(zoom) <= 64.0
-    ):
+    )
+    if zoom_valid:
         state["viewer_zoom"] = float(zoom)
+    fit = value.get("viewer_fit")
+    if isinstance(fit, bool):
+        state["viewer_fit"] = fit
+    else:
+        # Older state stored only a numeric zoom. The default 1.0 meant fit
+        # mode; any other saved zoom was an explicit user zoom.
+        state["viewer_fit"] = not (zoom_valid and float(zoom) != 1.0)
     comparison_mode = value.get("comparison_mode")
     if isinstance(comparison_mode, str) and comparison_mode in (
         "side_by_side",
@@ -257,6 +266,7 @@ class ProductionWorkspace(QWidget):
         self._viewer_preferences: dict[str, Any] = {
             "viewer_background": "checkerboard",
             "viewer_zoom": 1.0,
+            "viewer_fit": True,
             "comparison_mode": "side_by_side",
         }
         self._persist_pending = False
@@ -822,6 +832,7 @@ class ProductionWorkspace(QWidget):
         *,
         background: str | None = None,
         zoom: float | None = None,
+        fit: bool | None = None,
         comparison_mode: str | None = None,
         persist: bool = True,
     ) -> None:
@@ -838,6 +849,11 @@ class ProductionWorkspace(QWidget):
             value = float(zoom)
             if 0.05 <= value <= 64.0:
                 self._viewer_preferences["viewer_zoom"] = value
+                changed = True
+        if fit is not None:
+            fit_value = bool(fit)
+            if fit_value != bool(self._viewer_preferences.get("viewer_fit", True)):
+                self._viewer_preferences["viewer_fit"] = fit_value
                 changed = True
         if comparison_mode is not None and comparison_mode != self._viewer_preferences.get(
             "comparison_mode"
@@ -893,6 +909,7 @@ class ProductionWorkspace(QWidget):
             self._viewer_preferences = {
                 "viewer_background": state.get("viewer_background", "checkerboard"),
                 "viewer_zoom": state.get("viewer_zoom", 1.0),
+                "viewer_fit": bool(state.get("viewer_fit", True)),
                 "comparison_mode": state.get("comparison_mode", "side_by_side"),
             }
             selected_asset = state.get("selected_asset_id")
@@ -1250,7 +1267,14 @@ class ProductionWorkspace(QWidget):
     def _on_candidate_approve_requested(self, attempt_number: int) -> None:
         if self.read_only or self._store is None:
             return
-        self.select_attempt(attempt_number)
+        if not self.select_attempt(attempt_number):
+            return
+        if (
+            self._selected_asset is not None
+            and self._approved_attempt_number(self._selected_asset.id)
+            == attempt_number
+        ):
+            return
         self.approve_requested.emit(int(attempt_number))
 
     def _on_candidate_compare_requested(self, attempt_number: int) -> None:

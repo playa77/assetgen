@@ -217,6 +217,12 @@ class CandidateCardDelegate(QStyledItemDelegate):
         tokens = ThemeManager.tokens()
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        label = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        approved = bool(index.data(CandidateListModel.ApprovedRole))
+        latest = bool(index.data(CandidateListModel.LatestRole))
+        model_text = str(index.data(CandidateListModel.ModelRole) or "")
+        warning_text = str(index.data(CandidateListModel.WarningRole) or "")
+        thumbnail = index.data(Qt.ItemDataRole.DecorationRole)
         if selected:
             fill = tokens["selection"]
             border = tokens["focus"]
@@ -231,6 +237,13 @@ class CandidateCardDelegate(QStyledItemDelegate):
             primary = QColor(tokens["text"])
             muted = QColor(tokens["text_muted"])
             warning = QColor(tokens["warning"])
+        elif approved:
+            fill = tokens["surface_raised"]
+            border = tokens["accent"]
+            border_width = 2
+            primary = QColor(tokens["text"])
+            muted = QColor(tokens["text_muted"])
+            warning = QColor(tokens["warning"])
         else:
             fill = tokens["surface_raised"]
             border = tokens["border"]
@@ -242,13 +255,6 @@ class CandidateCardDelegate(QStyledItemDelegate):
         on_accent = QColor(tokens["on_accent"])
         surface_alt = QColor(tokens["surface_alt"])
         border_color = QColor(tokens["border"])
-
-        label = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
-        approved = bool(index.data(CandidateListModel.ApprovedRole))
-        latest = bool(index.data(CandidateListModel.LatestRole))
-        model_text = str(index.data(CandidateListModel.ModelRole) or "")
-        warning_text = str(index.data(CandidateListModel.WarningRole) or "")
-        thumbnail = index.data(Qt.ItemDataRole.DecorationRole)
 
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -687,7 +693,10 @@ class CandidateStrip(QWidget):
         menu = self.context_menu_for(int(attempt))
         if menu is None:
             return
-        self._exec_menu(menu, view.viewport().mapToGlobal(pos))
+        try:
+            self._exec_menu(menu, view.viewport().mapToGlobal(pos))
+        finally:
+            menu.deleteLater()
 
     def _open_menu_for_current_index(self) -> None:
         index = self.list_view.currentIndex()
