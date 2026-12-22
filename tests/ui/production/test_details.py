@@ -358,7 +358,10 @@ def test_historical_attempt_prompt_and_details_are_read_only(
     workspace = ProductionWorkspace(store=store)
     workspace.select_asset("BG01")
     details = workspace.details
-    assert details.attempt_section.isHidden()
+    # The latest attempt is selected by default, so its details are shown.
+    assert not details.attempt_section.isHidden()
+    assert dict(details.attempt_rows()).get("Attempt") == "3"
+    assert details.attempt_prompt_view.toPlainText() == "prompt not recorded"
 
     workspace.select_attempt(1)
     assert not details.attempt_section.isHidden()

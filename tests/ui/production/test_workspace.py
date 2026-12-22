@@ -17,7 +17,14 @@ from assetgen.ui.production.workspace import WORKSPACE_STATE_KEY
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QTextCursor
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QListView, QPushButton, QSplitter, QToolBar
+from PySide6.QtWidgets import (
+    QListView,
+    QMenu,
+    QPushButton,
+    QSplitter,
+    QToolBar,
+    QToolButton,
+)
 
 
 def _asset_with_attempt(store, add_attempt, asset_id, number=1, **kwargs):
@@ -51,10 +58,18 @@ def test_three_pane_layout_signals_actions_and_buttons(
     assert workspace.asset_browser is workspace.browser
     assert workspace.details_pane is workspace.details
     assert isinstance(workspace.toolbar, QToolBar)
+    assert isinstance(workspace.production_menu, QMenu)
+    assert workspace.viewer_host is not None
+    assert workspace.candidate_strip is not None
+    assert isinstance(workspace.actions_button, QToolButton)
+    assert workspace.actions_button.text() == "Actions"
+    assert workspace.actions_button.menu() is workspace.production_menu
+    assert workspace.actions_button.popupMode() == QToolButton.ToolButtonPopupMode.InstantPopup
 
     # Required signals exist with the exact names.
     for name in (
         "asset_selected",
+        "attempt_selected",
         "next_requested",
         "generate_requested",
         "approve_requested",
@@ -65,7 +80,7 @@ def test_three_pane_layout_signals_actions_and_buttons(
     ):
         assert hasattr(workspace, name), name
 
-    actions = (
+    shortcut_actions = (
         workspace.next_action,
         workspace.search_action,
         workspace.previous_asset_action,
@@ -74,9 +89,23 @@ def test_three_pane_layout_signals_actions_and_buttons(
         workspace.generate_action,
         workspace.approve_action,
     )
-    for action in actions:
-        assert action.shortcut().toString() != ""
+    menu_actions = (
+        *shortcut_actions,
+        workspace.revoke_action,
+        workspace.cancel_queued_action,
+    )
+    for action in menu_actions:
         assert action in workspace.production_menu.actions()
+    for action in shortcut_actions:
+        assert action.shortcut().toString() != ""
+    for action in (
+        workspace.next_action,
+        workspace.compare_action,
+        workspace.generate_action,
+        workspace.approve_action,
+        workspace.revoke_action,
+        workspace.cancel_queued_action,
+    ):
         assert action in workspace.toolbar.actions()
     assert workspace.next_action.shortcut() == QKeySequence("N")
     assert workspace.compare_action.shortcut() == QKeySequence("C")
@@ -124,15 +153,30 @@ def test_three_pane_layout_signals_actions_and_buttons(
     assert compared.at(0)[0] == "B"
     assert compared.at(0)[1] == 1
 
-    # Selecting an older attempt approves that exact attempt unless cleared.
+    # The approved attempt is selected by default, so approval is already
+    # satisfied until an unapproved attempt is explicitly selected.
     workspace.select_asset("C")
+    assert workspace.candidate_strip.approved_attempt_number() == 2
+    assert workspace.candidate_strip.selected_attempt_number() == 2
+    assert workspace.selected_attempt_number == 2
+    assert workspace.approve_action.isEnabled() is False
+    assert workspace.details.approve_button.isEnabled() is False
     workspace.select_attempt(1)
     assert workspace.selected_attempt_number == 1
+    assert workspace.approve_action.isEnabled()
+    assert workspace.details.approve_button.isEnabled()
+    count_before = approved.count()
     workspace.approve_action.trigger()
+    assert approved.count() == count_before + 1
     assert approved.at(approved.count() - 1)[0] == 1
     workspace.select_attempt(None)
+    assert workspace.candidate_strip.selected_attempt_number() is None
+    assert workspace.selected_attempt_number is None
+    assert workspace.approve_action.isEnabled() is False
+    assert workspace.details.approve_button.isEnabled() is False
+    count_before = approved.count()
     workspace.approve_action.trigger()
-    assert approved.at(approved.count() - 1)[0] == 2
+    assert approved.count() == count_before
 
     # Assets with Generate: no or no attempts disable invalid actions.
     workspace.select_asset("A")
@@ -828,3 +872,236 @@ def test_per_set_switching_preserves_and_persists_ui_state(
     assert reopened.pane_sizes() == backup_sizes
     assert reopened.details.attempt_prompt_view.toPlainText() == "Backup B attempt"
     reopened.close()
+
+
+def test_workspace_candidate_strip_lists_all_attempts_and_defaults_to_approved(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store(
+        (
+            asset_factory("A", order=10, title="Alpha"),
+            asset_factory("B", order=20, title="Beta"),
+            asset_factory("C", order=30, title="Gamma"),
+        )
+    )
+    for number in (1, 2, 3):
+        add_attempt(store, "A", number=number)
+    approve_asset(store, "A", 2)
+    add_attempt(store, "B", number=1)
+    add_attempt(store, "B", number=2)
+
+    workspace = ProductionWorkspace(store=store)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+
+    workspace.select_asset("A")
+    assert tuple(
+        item.attempt_number for item in workspace.candidate_strip.candidates()
+    ) == (1, 2, 3)
+    assert workspace.candidate_strip.approved_attempt_number() == 2
+    assert workspace.candidate_strip.selected_attempt_number() == 2
+    assert workspace.selected_attempt_number == 2
+    assert dict(workspace.details.attempt_rows())["Attempt"] == "2"
+    heading = workspace.viewer_heading_label.text()
+    assert "A" in heading
+    assert "Alpha" in heading
+    assert workspace.viewer_status_badge.text() == "Approved"
+    assert workspace.viewer_status_badge.property("badge") == "approved"
+
+    workspace.select_asset("B")
+    assert workspace.candidate_strip.selected_attempt_number() == 2
+    assert workspace.selected_attempt_number == 2
+    assert workspace.viewer_status_badge.text() == "Pending"
+    assert workspace.viewer_status_badge.property("badge") == "pending"
+
+    workspace.select_asset("C")
+    assert workspace.candidate_strip.candidates() == ()
+    assert workspace.selected_attempt_number is None
+    assert workspace.details.attempt_section.isHidden()
+    assert workspace.viewer_status_badge.text() == "Pending"
+
+    workspace.clear_project()
+    assert workspace.viewer_heading_label.text() == "Select an asset"
+    assert workspace.viewer_status_badge.isHidden()
+    assert workspace.viewer_empty_label.isVisible()
+    assert workspace.candidate_strip.candidates() == ()
+    workspace.close()
+
+
+def test_workspace_clicking_candidate_updates_details_selection_and_emits_attempt_selected(
+    qapp, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A", title="Alpha"),))
+    for number in (1, 2, 3):
+        add_attempt(store, "A", number=number)
+    workspace = ProductionWorkspace(store=store)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+    selected_attempts = QSignalSpy(workspace.attempt_selected)
+
+    workspace.select_asset("A")
+    assert workspace.selected_attempt_number == 3
+    assert workspace.candidate_strip.selected_attempt_number() == 3
+    assert selected_attempts.count() == 0
+
+    workspace.candidate_strip.select_attempt(1)
+    qapp.processEvents()
+    assert selected_attempts.count() == 1
+    assert tuple(selected_attempts.at(0)) == (1,)
+    assert workspace.selected_attempt_number == 1
+    assert workspace.candidate_strip.selected_attempt_number() == 1
+    assert dict(workspace.details.attempt_rows())["Attempt"] == "1"
+
+    workspace.select_attempt(2)
+    qapp.processEvents()
+    assert selected_attempts.count() == 2
+    assert tuple(selected_attempts.at(1)) == (2,)
+    assert workspace.candidate_strip.selected_attempt_number() == 2
+    assert dict(workspace.details.attempt_rows())["Attempt"] == "2"
+
+    workspace.select_attempt(None)
+    qapp.processEvents()
+    assert workspace.details.attempt_section.isHidden()
+    assert workspace.candidate_strip.selected_attempt_number() is None
+    assert workspace.selected_attempt_number is None
+    workspace.close()
+
+
+def test_workspace_candidate_context_menu_emits_approve_and_compare_requests(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("A", title="Alpha"),))
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    approve_asset(store, "A", 1)
+    gate = MutationGate()
+    workspace = ProductionWorkspace(store=store, mutation_gate=gate)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+    workspace.select_asset("A")
+    assert workspace.selected_attempt_number == 1
+    strip = workspace.candidate_strip
+    approved = QSignalSpy(workspace.approve_requested)
+    compared = QSignalSpy(workspace.compare_requested)
+
+    menu = strip.context_menu_for(2)
+    assert menu is not None
+    approve_action = next(
+        action
+        for action in menu.actions()
+        if action.objectName() == "candidateSetApprovedAction"
+    )
+    approve_action.trigger()
+    qapp.processEvents()
+    assert approved.count() == 1
+    assert tuple(approved.at(0)) == (2,)
+    assert workspace.selected_attempt_number == 2
+    assert strip.selected_attempt_number() == 2
+
+    compare_action = next(
+        action
+        for action in menu.actions()
+        if action.objectName() == "candidateCompareAction"
+    )
+    compare_action.trigger()
+    qapp.processEvents()
+    assert compared.count() == 1
+    assert tuple(compared.at(0)) == ("A", 2)
+
+    approved_before = approved.count()
+    menu_for_approved = strip.context_menu_for(1)
+    approved_menu_action = next(
+        action
+        for action in menu_for_approved.actions()
+        if action.objectName() == "candidateSetApprovedAction"
+    )
+    assert approved_menu_action.isEnabled() is False
+    approved_menu_action.trigger()
+    assert approved.count() == approved_before
+
+    gate.set_read_only(True)
+    qapp.processEvents()
+    assert strip._read_only is True
+    read_only_menu = strip.context_menu_for(2)
+    read_only_approve = next(
+        action
+        for action in read_only_menu.actions()
+        if action.objectName() == "candidateSetApprovedAction"
+    )
+    assert read_only_approve.isEnabled() is False
+    read_only_approve.trigger()
+    assert approved.count() == approved_before
+    workspace.close()
+
+
+def test_workspace_candidate_right_click_selects_clicked_card_before_approval(
+    qapp, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A", title="Alpha"),))
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    workspace = ProductionWorkspace(store=store)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+    workspace.select_asset("A")
+    assert workspace.selected_attempt_number == 2
+    strip = workspace.candidate_strip
+    approved = QSignalSpy(workspace.approve_requested)
+
+    def fake_exec(menu, global_pos):
+        action = next(
+            action
+            for action in menu.actions()
+            if action.objectName() == "candidateSetApprovedAction"
+        )
+        action.trigger()
+
+    strip._exec_menu = fake_exec
+    qapp.processEvents()
+    rect = strip.list_view.visualRect(strip.model.index(0, 0))
+    QTest.mouseClick(
+        strip.list_view.viewport(),
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+        rect.center(),
+    )
+    qapp.processEvents()
+    assert approved.count() == 1
+    assert tuple(approved.at(0)) == (1,)
+    assert workspace.selected_attempt_number == 1
+    workspace.close()
+
+
+def test_workspace_canvas_is_dominant_and_metadata_collapsed_without_controller(
+    qapp, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A", title="Alpha"),))
+    add_attempt(store, "A", number=1)
+    workspace = ProductionWorkspace(store=store)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+    workspace.select_asset("A")
+    qapp.processEvents()
+
+    sizes = workspace.splitter.sizes()
+    assert len(sizes) == 3
+    assert all(size > 0 for size in sizes)
+    assert abs(sum(sizes) - workspace.splitter.width()) <= 20
+    assert sizes[1] > sizes[0]
+    assert sizes[1] > sizes[2]
+    assert workspace.viewer_host.height() >= 250
+    assert workspace.candidate_strip.height() <= 220
+    assert workspace.viewer_empty_label.isVisible() is False
+    layout = workspace.viewer_pane.layout()
+    assert layout is not None
+    assert layout.count() == 3
+    assert layout.itemAt(0).layout() is not None
+    assert layout.itemAt(1).widget() is workspace.viewer_host
+    assert layout.itemAt(2).widget() is workspace.candidate_strip
+    assert getattr(workspace, "viewer_placeholder_label", None) is None
+    workspace.close()

@@ -12,10 +12,12 @@ from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
-    QMenuBar,
+    QMenu,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +34,7 @@ from assetgen.project.working import WorkingRepository
 from assetgen.sets import SetService
 from assetgen.ui.controllers import MutationGate, SettingsController
 from assetgen.ui.production.asset_browser import AssetBrowser
+from assetgen.ui.production.candidates import CandidateStrip
 from assetgen.ui.production.details import AssetDetailsPane
 from assetgen.ui.production.viewmodels import (
     GENERATION_SORT,
@@ -41,11 +44,12 @@ from assetgen.ui.production.viewmodels import (
     VALID_SORT_MODES,
     VALID_STATUS_FILTERS,
     attempt_display,
+    build_candidate_items,
 )
 
 WORKSPACE_STATE_KEY = "production_workspace"
 STATE_SCHEMA_VERSION = 1
-DEFAULT_SPLITTER_SIZES: tuple[int, int, int] = (280, 640, 380)
+DEFAULT_SPLITTER_SIZES: tuple[int, int, int] = (280, 620, 400)
 PROMPT_SAVE_CONFLICT_MESSAGE = (
     "Save conflict: the working prompt changed outside this editor. "
     "Your text is preserved; resolve the external change before saving again."
@@ -189,6 +193,7 @@ class ProductionWorkspace(QWidget):
     """Three-pane production workspace ready for controller wiring."""
 
     asset_selected = Signal(str)
+    attempt_selected = Signal(int)
     next_requested = Signal()
     generate_requested = Signal()
     approve_requested = Signal(int)
@@ -299,10 +304,7 @@ class ProductionWorkspace(QWidget):
 
         self._build_actions()
 
-        self.menu_bar = QMenuBar(self)
-        self.menu_bar.setObjectName("productionMenuBar")
-        self.menu_bar.setNativeMenuBar(False)
-        self.production_menu = self.menu_bar.addMenu("Production")
+        self.production_menu = QMenu("Production", self)
         self.production_menu.setObjectName("productionMenu")
         for action in (
             self.search_action,
@@ -320,21 +322,13 @@ class ProductionWorkspace(QWidget):
             self.cancel_queued_action,
         ):
             self.production_menu.addAction(action)
-        layout.addWidget(self.menu_bar)
 
         self.toolbar = QToolBar("Production", self)
         self.toolbar.setObjectName("productionToolbar")
         self.toolbar.setMovable(False)
         self.toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         for action in (
-            self.search_action,
-            self.previous_asset_action,
-            self.next_asset_action,
             self.next_action,
-        ):
-            self.toolbar.addAction(action)
-        self.toolbar.addSeparator()
-        for action in (
             self.compare_action,
             self.generate_action,
             self.approve_action,
@@ -342,36 +336,72 @@ class ProductionWorkspace(QWidget):
             self.cancel_queued_action,
         ):
             self.toolbar.addAction(action)
+        spacer = QWidget(self.toolbar)
+        spacer.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self.toolbar.addWidget(spacer)
+        self.actions_button = QToolButton(self.toolbar)
+        self.actions_button.setObjectName("productionActionsButton")
+        self.actions_button.setText("Actions")
+        self.actions_button.setMenu(self.production_menu)
+        self.actions_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.actions_button.setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextOnly
+        )
+        self.toolbar.addWidget(self.actions_button)
         layout.addWidget(self.toolbar)
 
         self.asset_browser = AssetBrowser(parent=self, mutation_gate=self._gate)
         self.browser = self.asset_browser
+
         self.viewer_pane = QWidget()
         self.viewer_pane.setObjectName("productionViewerPane")
         viewer_layout = QVBoxLayout(self.viewer_pane)
         viewer_layout.setContentsMargins(12, 12, 12, 12)
-        viewer_heading = QLabel("Viewer")
-        viewer_font = viewer_heading.font()
-        viewer_font.setBold(True)
-        viewer_heading.setFont(viewer_font)
-        viewer_heading.setObjectName("viewerHeadingLabel")
-        viewer_placeholder = QLabel(
-            "The image viewer, attempt filmstrip, and comparison canvas arrive "
-            "with the generation workflow. Select an asset to inspect its "
-            "requirements, references, and prompt."
+        viewer_layout.setSpacing(8)
+
+        header_row = QHBoxLayout()
+        self.viewer_heading_label = QLabel("Select an asset")
+        self.viewer_heading_label.setObjectName("viewerAssetLabel")
+        heading_font = self.viewer_heading_label.font()
+        heading_font.setBold(True)
+        self.viewer_heading_label.setFont(heading_font)
+        self.viewer_status_badge = QLabel("")
+        self.viewer_status_badge.setObjectName("viewerStatusBadge")
+        self.viewer_status_badge.setProperty("badge", "pending")
+        self.viewer_status_badge.setVisible(False)
+        header_row.addWidget(self.viewer_heading_label)
+        header_row.addWidget(self.viewer_status_badge)
+        header_row.addStretch(1)
+
+        self.viewer_host = QWidget()
+        self.viewer_host.setObjectName("productionViewerHost")
+        host_layout = QVBoxLayout(self.viewer_host)
+        host_layout.setContentsMargins(0, 0, 0, 0)
+        host_layout.setSpacing(0)
+        self.viewer_empty_label = QLabel(
+            "Select an asset to preview its candidates."
         )
-        viewer_placeholder.setObjectName("viewerPlaceholderLabel")
-        viewer_placeholder.setWordWrap(True)
-        viewer_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        viewer_layout.addWidget(viewer_heading)
-        viewer_layout.addStretch(1)
-        viewer_layout.addWidget(viewer_placeholder)
-        viewer_layout.addStretch(1)
+        self.viewer_empty_label.setObjectName("productionViewerEmptyLabel")
+        self.viewer_empty_label.setWordWrap(True)
+        self.viewer_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        host_layout.addStretch(1)
+        host_layout.addWidget(self.viewer_empty_label)
+        host_layout.addStretch(1)
+
+        viewer_layout.addLayout(header_row)
+        viewer_layout.addWidget(self.viewer_host, 1)
+        self.candidate_strip = CandidateStrip(self)
+        viewer_layout.addWidget(self.candidate_strip, 0)
         self.center_pane = self.viewer_pane
-        self.viewer_placeholder_label = viewer_placeholder
 
         self.details_pane = AssetDetailsPane(self._gate, self)
         self.details = self.details_pane
+
+        self.browser.setMinimumWidth(240)
+        self.viewer_pane.setMinimumWidth(400)
+        self.details_pane.setMinimumWidth(340)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setObjectName("productionSplitter")
@@ -514,6 +544,14 @@ class ProductionWorkspace(QWidget):
             self._on_reference_navigate_requested
         )
         self.details.group_copy_requested.connect(self._on_group_copy_requested)
+
+        self.candidate_strip.candidate_selected.connect(self._on_candidate_selected)
+        self.candidate_strip.approve_requested.connect(
+            self._on_candidate_approve_requested
+        )
+        self.candidate_strip.compare_requested.connect(
+            self._on_candidate_compare_requested
+        )
 
         self.next_action.triggered.connect(
             lambda checked=False: self.browser.request_next_suggested()
@@ -664,6 +702,7 @@ class ProductionWorkspace(QWidget):
         try:
             self.browser.clear()
             self.details.clear_asset()
+            self._clear_viewer_center()
         finally:
             self._restoring_state = False
         self._update_actions()
@@ -869,6 +908,7 @@ class ProductionWorkspace(QWidget):
                 )
             else:
                 self.details.clear_asset()
+                self._clear_viewer_center()
         finally:
             self._loading_set = False
             self._restoring_state = False
@@ -929,6 +969,7 @@ class ProductionWorkspace(QWidget):
                 self._selected_attempts = ()
                 self._selected_attempt = None
                 self.details.clear_asset()
+                self._clear_viewer_center()
         finally:
             self._loading_set = False
             self._restoring_state = False
@@ -1005,8 +1046,51 @@ class ProductionWorkspace(QWidget):
             prompt=prompt,
             edited=bool(edited),
         )
-        if attempt_number is not None:
-            self._display_attempt_number(attempt_number)
+        try:
+            asset_state = self._store.load_state(self._active_set).asset_state(
+                asset.id
+            )
+        except Exception:
+            asset_state = None
+        approved_number: int | None = None
+        if (
+            asset_state is not None
+            and asset_state.is_approved
+            and asset_state.approval is not None
+        ):
+            approved_number = int(asset_state.approval.attempt_number)
+        items = build_candidate_items(
+            self._store,
+            self._active_set,
+            asset.id,
+            attempts,
+            approved_attempt_number=approved_number,
+        )
+        self.viewer_heading_label.setText(f"{asset.id} — {asset.title}")
+        approved = approved_number is not None
+        self.viewer_status_badge.setText("Approved" if approved else "Pending")
+        self.viewer_status_badge.setProperty(
+            "badge", "approved" if approved else "pending"
+        )
+        badge_style = self.viewer_status_badge.style()
+        if badge_style is not None:
+            badge_style.unpolish(self.viewer_status_badge)
+            badge_style.polish(self.viewer_status_badge)
+        self.viewer_status_badge.setVisible(True)
+        self.viewer_empty_label.setVisible(False)
+        attempt_numbers = [record.attempt_number for record in attempts]
+        target: int | None = None
+        if attempt_number is not None and attempt_number in attempt_numbers:
+            target = int(attempt_number)
+        elif approved_number is not None and approved_number in attempt_numbers:
+            target = int(approved_number)
+        elif attempts:
+            target = int(attempts[-1].attempt_number)
+        self.candidate_strip.set_candidates(items, selected_attempt=target)
+        if target is not None:
+            self._display_attempt_number(target, emit=False)
+        else:
+            self.details.set_attempt(None)
         if not self._loading_set:
             self._update_actions()
         if emit and not self._restoring_state and asset.id != previous_id:
@@ -1078,7 +1162,9 @@ class ProductionWorkspace(QWidget):
             return
         self.next_requested.emit()
 
-    def _display_attempt_number(self, attempt_number: int) -> bool:
+    def _display_attempt_number(
+        self, attempt_number: int, *, emit: bool = True
+    ) -> bool:
         if self._store is None or self._selected_asset is None:
             return False
         record = next(
@@ -1095,6 +1181,11 @@ class ProductionWorkspace(QWidget):
         self._selected_attempt = record
         self._selected_attempt_number = record.attempt_number
         self.details.set_attempt(display)
+        self.candidate_strip.select_attempt(attempt_number, emit=False)
+        if not self._loading_set:
+            self._update_actions()
+        if emit and not self._loading_set and not self._restoring_state:
+            self.attempt_selected.emit(int(attempt_number))
         return True
 
     def select_attempt(self, attempt_number: int | None) -> bool:
@@ -1104,16 +1195,63 @@ class ProductionWorkspace(QWidget):
             self._selected_attempt_number = None
             self._selected_attempt = None
             self.details.set_attempt(None)
+            self.candidate_strip.select_attempt(None, emit=False)
             if not self._loading_set:
                 self._update_actions()
                 self._record_current_state()
             return True
-        if not self._display_attempt_number(attempt_number):
+        if not self._display_attempt_number(attempt_number, emit=True):
             return False
         if not self._loading_set:
             self._update_actions()
             self._record_current_state()
         return True
+
+    def _approved_attempt_number(self, asset_id: str) -> int | None:
+        if self._store is None or self._active_set is None:
+            return None
+        try:
+            asset_state = self._store.load_state(self._active_set).asset_state(
+                asset_id
+            )
+        except Exception:
+            return None
+        if asset_state.is_approved and asset_state.approval is not None:
+            return int(asset_state.approval.attempt_number)
+        return None
+
+    def _approve_target_attempt_number(self) -> int | None:
+        if self._store is None or self._selected_asset is None:
+            return None
+        if not self._selected_attempts:
+            return None
+        if self._selected_attempt_number is not None:
+            for record in self._selected_attempts:
+                if record.attempt_number == self._selected_attempt_number:
+                    return int(record.attempt_number)
+        return int(self._selected_attempts[-1].attempt_number)
+
+    def _clear_viewer_center(self) -> None:
+        self.viewer_heading_label.setText("Select an asset")
+        self.viewer_status_badge.setVisible(False)
+        self.viewer_empty_label.setVisible(True)
+        self.candidate_strip.set_candidates(())
+
+    def _on_candidate_selected(self, attempt_number: int) -> None:
+        if self._loading_set or self._restoring_state:
+            return
+        self.select_attempt(attempt_number)
+
+    def _on_candidate_approve_requested(self, attempt_number: int) -> None:
+        if self.read_only or self._store is None:
+            return
+        self.select_attempt(attempt_number)
+        self.approve_requested.emit(int(attempt_number))
+
+    def _on_candidate_compare_requested(self, attempt_number: int) -> None:
+        if self._selected_asset_id is None:
+            return
+        self.compare_requested.emit(self._selected_asset_id, int(attempt_number))
 
     def _on_reference_navigate_requested(self, asset_id: str) -> None:
         if self._store is None:
@@ -1255,17 +1393,12 @@ class ProductionWorkspace(QWidget):
     def _request_approve(self) -> None:
         if self.read_only or self._store is None or self._selected_asset is None:
             return
-        if not self._selected_attempts:
+        target = self._approve_target_attempt_number()
+        if target is None:
             return
-        attempt_number: int | None = None
-        if self._selected_attempt_number is not None:
-            for record in self._selected_attempts:
-                if record.attempt_number == self._selected_attempt_number:
-                    attempt_number = record.attempt_number
-                    break
-        if attempt_number is None:
-            attempt_number = self._selected_attempts[-1].attempt_number
-        self.approve_requested.emit(int(attempt_number))
+        if target == self._approved_attempt_number(self._selected_asset.id):
+            return
+        self.approve_requested.emit(int(target))
 
     def _request_revoke(self) -> None:
         if self.read_only or self._store is None or self._selected_asset is None:
@@ -1472,13 +1605,26 @@ class ProductionWorkspace(QWidget):
     def _apply_read_only_state(self) -> None:
         effective = self.read_only
         self.details.set_read_only(effective)
+        self.candidate_strip.set_read_only(effective)
         self._update_actions()
 
     def _update_actions(self) -> None:
         has_store = self._store is not None
         has_asset = self._selected_asset is not None
         generate_valid = has_asset and bool(self._selected_asset.generate)
-        approve_valid = has_asset and bool(self._selected_attempts)
+        approved_number = (
+            self._approved_attempt_number(self._selected_asset.id)
+            if has_asset and self._selected_asset is not None
+            else None
+        )
+        approve_target = (
+            self._approve_target_attempt_number() if has_asset else None
+        )
+        approve_valid = (
+            has_asset
+            and approve_target is not None
+            and approve_target != approved_number
+        )
         compare_valid = has_asset and bool(self._selected_attempts)
         next_valid = has_store and self.next_suggested_asset_id() is not None
 
