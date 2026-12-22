@@ -10,24 +10,26 @@ and `src/assetgen/__init__.py` (currently `0.1.0`).
 
 ## Release requirements (mandatory)
 
-- **Always build the executable for a release.** Run the PyInstaller builds
-  below from the release commit and include the built artifacts in release
+- **Always build the executable for a release.** Run the PyInstaller build
+  below from the release commit and include the built artifact in release
   verification.
 - **Always publish a standalone executable on every release.** Currently the
-  standalone executable is Linux x86_64 only. Attach it as a top-level GitHub
-  Release asset, named `assetgen-<tag>-linux-x86_64` (for example
-  `assetgen-v0.1.0-linux-x86_64`), alongside the one-folder bundle tarball
-  `assetgen-<tag>-linux-x86_64.tar.gz`.
+  standalone executable is Linux x86_64 only. Publish it as the **single**
+  binary asset on the GitHub Release, named `assetgen-<tag>-linux-x86_64`
+  (for example `assetgen-v0.1.0-linux-x86_64`). Do **not** also publish a
+  one-folder bundle or tarball — one clear download, no duplicate/ambiguous
+  artifacts. The one-folder spec (`packaging/assetgen.spec`) remains for the
+  local packaged test gate only and is not a release asset.
 - Write release notes to `docs/releases/<tag>/RELEASE-NOTES.md` and use them as
-  the GitHub Release body. The notes must list both the standalone executable
-  and the bundle tarball with their SHA-256 checksums, sizes, and run
-  instructions.
-- Build and verify both artifacts before publishing:
-  - run `--smoke-test` (exit 0) on each artifact with an isolated temporary
+  the GitHub Release body. The notes must list the standalone executable with
+  its SHA-256 checksum, size, and run instructions, and must not reference a
+  bundle/tarball release asset.
+- Build and verify the artifact before publishing:
+  - run `--smoke-test` (exit 0) with an isolated temporary
     `XDG_CONFIG_HOME`/`XDG_DATA_HOME`;
-  - run `--acceptance-report DIR` (all 9 scenarios passed) on each artifact;
-  - after uploading, download the release assets back from GitHub and confirm
-    their SHA-256 matches the local builds.
+  - run `--acceptance-report DIR` (all 9 scenarios passed);
+  - after uploading, download the release asset back from GitHub and confirm
+    its SHA-256 matches the local build.
 - Never commit `build/` or `dist/` (git-ignored). Do not move or force-push a
   published release tag without explicit approval; release-note edits are
   applied to the GitHub Release body.
@@ -35,18 +37,18 @@ and `src/assetgen/__init__.py` (currently `0.1.0`).
 ### Build commands
 
 ```bash
-# One-folder Linux bundle (packaged release gate uses this spec)
-.venv/bin/python -m PyInstaller --clean --noconfirm packaging/assetgen.spec
-
-# Standalone single-file Linux executable
+# Release artifact: standalone single-file Linux executable
 .venv/bin/python -m PyInstaller --clean --noconfirm \
   --distpath dist/standalone --workpath build/standalone \
   packaging/assetgen-standalone.spec
+
+# One-folder Linux bundle (local packaged test gate only; not released)
+.venv/bin/python -m PyInstaller --clean --noconfirm packaging/assetgen.spec
 ```
 
 Outputs:
-- one-folder bundle: `dist/assetgen/assetgen` plus `dist/assetgen/_internal/`
-- standalone executable: `dist/standalone/assetgen`
+- release artifact: `dist/standalone/assetgen` (single self-contained file)
+- packaged-test bundle: `dist/assetgen/assetgen` plus `dist/assetgen/_internal/`
 
 Verification (run against the artifact path you built, e.g.
 `dist/standalone/assetgen`):
@@ -65,11 +67,10 @@ QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data
 2. Acceptance harness: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m assetgen --acceptance-report <dir>` (9/9)
 3. Packaged gate: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/e2e/test_packaged.py -q`
 4. Build the standalone executable with `packaging/assetgen-standalone.spec`; verify it.
-5. Verify the one-folder bundle from `packaging/assetgen.spec`.
-6. Commit release notes; create/push the annotated tag; publish the GitHub Release
-   with the notes file and **both** the standalone executable and the bundle
-   tarball attached.
-7. Download the published assets and verify SHA-256.
+5. Commit release notes; create/push the annotated tag; publish the GitHub Release
+   with the notes file and the **standalone executable as the single binary
+   asset** (`assetgen-<tag>-linux-x86_64`) attached.
+6. Download the published asset and verify its SHA-256.
 
 ## Development commands
 

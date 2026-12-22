@@ -10,10 +10,11 @@ database, server, account system, or realtime collaboration.
 
 ## Download and run
 
-### Standalone Linux x86_64 executable (no Python installation required)
+### Linux x86_64 standalone executable (no Python installation required)
 
-Download `assetgen-v0.1.0-linux-x86_64` from this release — a single
-self-contained executable — and verify it:
+This release ships **one binary asset**:
+`assetgen-v0.1.0-linux-x86_64` — a single self-contained executable. Verify
+its checksum:
 
 ```bash
 sha256sum assetgen-v0.1.0-linux-x86_64
@@ -28,29 +29,11 @@ chmod +x assetgen-v0.1.0-linux-x86_64
 ./assetgen-v0.1.0-linux-x86_64 --smoke-test
 ```
 
-### Linux x86_64 one-folder bundle (no Python installation required)
-
-Download `assetgen-v0.1.0-linux-x86_64.tar.gz` from this release and verify it:
-
-```bash
-sha256sum assetgen-v0.1.0-linux-x86_64.tar.gz
-# dd2842f13e653705459b342b5fc885115b0959a6a2e74336ae675a7a017bf307
-```
-
-Then extract and run:
-
-```bash
-tar -xzf assetgen-v0.1.0-linux-x86_64.tar.gz
-./assetgen-v0.1.0-linux-x86_64/assetgen/assetgen            # desktop shell
-./assetgen-v0.1.0-linux-x86_64/assetgen/assetgen --smoke-test
-```
-
-The bundle is a PyInstaller one-folder Linux executable (116 MB compressed,
-335 MB extracted) built from the `v0.1.0` source; the standalone executable is
-115 MB (119,778,528 bytes) and unpacks its runtime to a temporary directory at
-launch. System keyring access is optional; API keys can also come from
+The standalone executable is a PyInstaller one-file Linux x86_64 binary
+(115 MB / 119,778,528 bytes); it unpacks its runtime to a temporary directory
+at launch. System keyring access is optional; API keys can also come from
 `OPENROUTER_API_KEY` or a session-only field in Settings. No API key, project
-data, or settings are bundled.
+data, or settings are included.
 
 ### From source
 
@@ -150,8 +133,8 @@ network, API key, or paid call — and exits 0 only when all nine scenarios pass
   generation and visual review are an explicit operator-approved manual step
   (choose a model, confirm the paid call); no live network or paid calls are
   made by tests or acceptance.
-- The packaged bundle in this release is Linux x86_64 one-folder only; macOS
-  and Windows bundles are not produced yet.
+- The packaged executable in this release is a standalone Linux x86_64 binary
+  only; macOS and Windows executables are not produced yet.
 - No built-in model default: the operator selects a model for each
   installation.
 - Approval applies only to an attempt's primary image (image index 0); this is

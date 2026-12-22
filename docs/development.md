@@ -196,23 +196,24 @@ Build the standalone single-file Linux executable (`dist/standalone/assetgen`):
 
 **Release policy:** always build an executable for a release and always publish
 a standalone executable (currently Linux x86_64 only) on every GitHub Release
-alongside the one-folder bundle tarball; see `AGENTS.md` for the checklist,
-asset naming, checksums, and post-upload verification.
+as the single binary asset (`assetgen-<tag>-linux-x86_64`); do not publish the
+one-folder bundle tarball. See `AGENTS.md` for the checklist, asset naming,
+checksums, and post-upload verification.
 
-Verify the artifact you built (substitute `dist/standalone/assetgen` for the
-standalone executable):
+Verify the artifact you built (`dist/standalone/assetgen` is the release
+artifact; `dist/assetgen/assetgen` is the local test bundle):
 
 ```bash
 tmp="$(mktemp -d)"
 QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" \
-  dist/assetgen/assetgen --smoke-test
+  dist/standalone/assetgen --smoke-test
 QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" \
-  dist/assetgen/assetgen --acceptance-report "$tmp/report"
+  dist/standalone/assetgen --acceptance-report "$tmp/report"
 ```
 
-`packaging/assetgen.spec` builds `dist/assetgen/assetgen` plus `_internal/`;
 `packaging/assetgen-standalone.spec` builds the single-file
-`dist/standalone/assetgen`.
+`dist/standalone/assetgen`; `packaging/assetgen.spec` builds the one-folder
+test bundle `dist/assetgen/assetgen` plus `_internal/` (not published).
 It analyzes `src/assetgen/cli.py` (the same CLI used by
 `python -m assetgen`), includes `docs/project-format.md` under
 the bundle's `docs/` data directory, collects all `keyring.backends` modules
