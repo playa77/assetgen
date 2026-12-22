@@ -228,6 +228,11 @@ class ProductionController(QObject):
         self._disposed = True
         self._cancel_pending_catalog_load()
         try:
+            self._catalog_jobs.cancel_queued_jobs()
+        except Exception:
+            pass
+        self._schedule_catalog_jobs_cleanup()
+        try:
             self.job_controller.job_cancelled.disconnect(self._on_job_cancelled)
         except Exception:
             pass
@@ -571,6 +576,9 @@ class ProductionController(QObject):
         if not self._require_writable():
             self._set_error("Project is read-only; model selection is disabled.")
             return None
+        if self._model_picker_pending is not None:
+            self._set_status("Model catalog is already loading.")
+            return None
         context = self._prepare_model_picker_context(asset_id, initial_model_id)
         if context is None:
             return None
@@ -738,6 +746,21 @@ class ProductionController(QObject):
                 self._catalog_jobs.cancel_queued(job_id)
             except Exception:
                 pass
+
+    def _schedule_catalog_jobs_cleanup(self) -> None:
+        jobs = self._catalog_jobs
+
+        def clean_up(*_args: Any, jobs: JobController = jobs) -> None:
+            jobs.deleteLater()
+
+        try:
+            if jobs.active_count == 0:
+                jobs.deleteLater()
+                return
+            jobs.job_succeeded.connect(clean_up)
+            jobs.job_failed.connect(clean_up)
+        except RuntimeError:
+            pass
 
     # ------------------------------------------------------------------
     # Generation flow

@@ -180,7 +180,6 @@ class ModalDriver:
         return self
 
     def _poll(self):
-        self.qapp.processEvents()
         widget = QApplication.activeModalWidget()
         if widget is None:
             return
@@ -1143,3 +1142,84 @@ def test_stale_catalog_result_after_dispose_or_invalidate_is_ignored(
             time.sleep(0.01)
         assert QApplication.activeModalWidget() is None
         assert controller._model_picker_pending is None
+
+
+def test_generate_during_pending_catalog_load_does_not_open_second_picker(
+    qapp, make_store, asset_factory, wait_until
+):
+    store = make_store((asset_factory("A"),))
+    provider = BlockingCatalogProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = make_controller(store, provider, workspace=workspace)
+    assert controller.request_model_picker("A") is True
+    assert provider.list_entered.wait(2)
+    seen: list[ModelPicker] = []
+
+    def choose(picker: ModelPicker):
+        seen.append(picker)
+        assert picker.choose_model("test/good") is True
+
+    driver = ModalDriver(qapp)
+    driver.on(ModelPicker, choose)
+    driver.timer.start()
+    try:
+        assert controller.open_model_picker("A") is None
+        assert controller.request_generate("A") is False
+        assert controller.status_text == "Model catalog is already loading."
+        assert provider.list_calls == 0
+        assert controller.chosen_model_id is None
+        provider.list_release.set()
+        wait_until(lambda: controller.chosen_model_id == "test/good", timeout=5.0)
+    finally:
+        provider.list_release.set()
+        driver.timer.stop()
+        qapp.processEvents()
+    if driver.error is not None:
+        raise driver.error
+    assert len(seen) == 1
+    assert provider.list_calls == 1
+
+
+def test_dispose_with_window_parented_catalog_job_cleans_up_without_restore_error(
+    qapp, make_store, asset_factory, caplog
+):
+    import logging
+
+    from PySide6.QtCore import QEvent, QObject
+    from shiboken6 import isValid
+
+    store = make_store((asset_factory("A"),))
+    provider = BlockingCatalogProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    window = QObject()
+    controller = ProductionController(
+        store, provider, workspace=workspace, window=window
+    )
+    assert controller.request_model_picker("A") is True
+    assert provider.list_entered.wait(2)
+    catalog_jobs = controller._catalog_jobs
+    assert catalog_jobs.parent() is window
+
+    with caplog.at_level(logging.ERROR, logger="assetgen.ui.workers"):
+        controller.dispose()
+        qapp.processEvents()
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qapp.processEvents()
+        provider.list_release.set()
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            time.sleep(0.01)
+            if not isValid(catalog_jobs):
+                break
+
+    assert not [
+        record
+        for record in caplog.records
+        if "job success callback failed" in record.getMessage()
+    ]
+    assert qapp.activeModalWidget() is None
+    assert not isValid(catalog_jobs)
