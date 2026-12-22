@@ -56,13 +56,7 @@ class CredentialService:
             return value.strip()
         return None
 
-    def get_openrouter_key(self) -> str | None:
-        """Return the active key using environment > keyring > session order."""
-
-        environment_value = self._environment_value()
-        if environment_value is not None:
-            return environment_value
-
+    def _keyring_value(self) -> str | None:
         backend = self._backend()
         if backend is not None:
             try:
@@ -71,9 +65,32 @@ class CredentialService:
                 stored = None
             if isinstance(stored, str) and stored.strip():
                 return stored.strip()
+        return None
+
+    def get_openrouter_key(self) -> str | None:
+        """Return the active key using environment > keyring > session order."""
+
+        environment_value = self._environment_value()
+        if environment_value is not None:
+            return environment_value
+
+        keyring_value = self._keyring_value()
+        if keyring_value is not None:
+            return keyring_value
 
         if self._session_key is not None:
             return self._session_key
+        return None
+
+    def openrouter_key_source(self) -> str | None:
+        """Report where the active key comes from without returning the key."""
+
+        if self._environment_value() is not None:
+            return "environment"
+        if self._keyring_value() is not None:
+            return "keyring"
+        if self._session_key is not None:
+            return "session"
         return None
 
     def set_openrouter_key(self, value: str | None, remember: bool) -> None:

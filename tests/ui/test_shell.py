@@ -650,6 +650,20 @@ def test_close_during_running_job_is_non_blocking_and_choices_work(
             window.close()
 
 
+def test_main_window_default_provider_factory_uses_settings_endpoint(qapp, tmp_path):
+    settings = AppSettings.load(tmp_path / "settings.json")
+    settings.base_url = "https://gateway.example.invalid/api/v1"
+    settings.save()
+    service = _credentials()
+    service.set_openrouter_key("test-key", remember=False)
+    window = MainWindow(settings=settings, credentials=service)
+    try:
+        provider = window._default_provider_factory()
+        assert provider.base_url == "https://gateway.example.invalid/api/v1"
+    finally:
+        window.close()
+
+
 def test_cli_smoke_test_uses_isolated_settings_and_avoids_network_or_keyring(
     qapp, tmp_path, monkeypatch
 ):

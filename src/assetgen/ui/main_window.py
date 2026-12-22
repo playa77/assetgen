@@ -169,16 +169,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _default_provider_factory(self) -> Any:
-        key = self.credentials.get_openrouter_key()
-        if not key:
-            raise AssetGenError(
-                "No OpenRouter API key configured. Set OPENROUTER_API_KEY, "
-                "remember one in the OS keyring, or enter it in the Project page."
-            )
-        from assetgen.generation.http import UrllibTransport
-        from assetgen.generation.openrouter import OpenRouterProvider
+        from assetgen.generation.provider_factory import build_provider
 
-        return OpenRouterProvider(key, UrllibTransport())
+        return build_provider(self.settings, self.credentials)
 
     # ------------------------------------------------------------------
     # UI construction
