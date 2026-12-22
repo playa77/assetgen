@@ -51,6 +51,12 @@ def test_details_pane_displays_requirements_and_acceptance(
     assert details.asset_id_label.text() == "REF-PC"
     assert details.title_label.text() == "Protagonist identity reference sheet"
     assert "Pending" in details.status_label.text()
+    assert (
+        details.scroll_area.horizontalScrollBarPolicy()
+        == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
+    assert details.requirement_key_labels["Target size"].text() == "Target size"
+    assert details.requirement_labels["Target size"].text() == "1200x1600"
     joined = "\n".join(label.text() for label in details.requirement_labels.values())
     assert "1200x1600" in joined
     assert "2048x2048" in joined
@@ -87,6 +93,81 @@ def test_details_pane_displays_requirements_and_acceptance(
     assert rows["Mood"] == "Not specified"
     assert rows["Preferred source size"] == "Not set"
     assert "Generate: no" in joined or "no" in rows.get("Generate", "").lower()
+
+
+def test_details_pinned_actions_and_selected_candidate_status(
+    qapp, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A"),))
+    attempt2 = add_attempt(store, "A", number=2)
+    details = AssetDetailsPane()
+    details.resize(380, 620)
+    details.show()
+    details.set_asset(store, "original", "A")
+    qapp.processEvents()
+
+    assert details.actions_bar.isVisible()
+    for button in (
+        details.generate_button,
+        details.approve_button,
+        details.compare_button,
+        details.revoke_button,
+    ):
+        assert details.actions_bar.isAncestorOf(button)
+    assert details.generate_button.parentWidget() is details.actions_bar
+    scrollbar = details.scroll_area.verticalScrollBar()
+    scrollbar.setValue(scrollbar.maximum())
+    qapp.processEvents()
+    assert details.actions_bar.isVisible()
+
+    display = attempt_display(store, attempt2)
+    details.set_attempt(display, approved=True)
+    qapp.processEvents()
+    assert details.attempt_status_label.text() == "Approved candidate"
+    assert details.attempt_status_label.property("badge") == "approved"
+    assert details.attempt_status_label.isVisible()
+    assert details.attempt_value_labels["Attempt"].text() == "2"
+
+    details.set_attempt(display, approved=False)
+    qapp.processEvents()
+    assert details.attempt_status_label.text() == "Not approved"
+    assert details.attempt_status_label.property("badge") == "pending"
+    assert details.attempt_status_label.isVisible()
+
+    details.set_attempt(None)
+    qapp.processEvents()
+    assert details.attempt_status_label.isHidden()
+    details.close()
+
+
+def test_workspace_details_attempt_status_badge_tracks_approved_candidate(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("A", title="Alpha"),))
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    approve_asset(store, "A", 2)
+    workspace = ProductionWorkspace(store=store)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+
+    workspace.select_asset("A")
+    qapp.processEvents()
+    assert workspace.details.attempt_status_label.text() == "Approved candidate"
+    assert workspace.details.attempt_status_label.property("badge") == "approved"
+    assert workspace.details.attempt_status_label.isVisible()
+
+    workspace.select_attempt(1)
+    qapp.processEvents()
+    assert workspace.details.attempt_status_label.text() == "Not approved"
+    assert workspace.details.attempt_status_label.property("badge") == "pending"
+    assert workspace.details.attempt_status_label.isVisible()
+
+    workspace.select_attempt(2)
+    qapp.processEvents()
+    assert workspace.details.attempt_status_label.text() == "Approved candidate"
+    workspace.close()
 
 
 def test_references_show_state_thumbnails_and_missing_reference_actions(
@@ -360,6 +441,7 @@ def test_historical_attempt_prompt_and_details_are_read_only(
     details = workspace.details
     # The latest attempt is selected by default, so its details are shown.
     assert not details.attempt_section.isHidden()
+    assert details.attempt_value_labels["Attempt"].text() == "3"
     assert dict(details.attempt_rows()).get("Attempt") == "3"
     assert details.attempt_prompt_view.toPlainText() == "prompt not recorded"
 

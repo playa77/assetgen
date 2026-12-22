@@ -1180,7 +1180,12 @@ class ProductionWorkspace(QWidget):
         display = attempt_display(self._store, record)
         self._selected_attempt = record
         self._selected_attempt_number = record.attempt_number
-        self.details.set_attempt(display)
+        approved = (
+            self._selected_asset_id is not None
+            and self._approved_attempt_number(self._selected_asset_id)
+            == attempt_number
+        )
+        self.details.set_attempt(display, approved=approved)
         self.candidate_strip.select_attempt(attempt_number, emit=False)
         if not self._loading_set:
             self._update_actions()

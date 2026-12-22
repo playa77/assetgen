@@ -288,7 +288,7 @@ def test_attempt_viewer_shows_all_metadata_and_selects_additional_images(
     assert metadata.is_primary is True
 
     viewer = AttemptViewer(loader=ImageLoader(max_threads=1))
-    viewer.resize(500, 400)
+    viewer.resize(640, 520)
     viewer.show()
     viewer.show_attempt(store, "original", record)
     wait_until(lambda: viewer.canvas.has_image)
@@ -296,6 +296,14 @@ def test_attempt_viewer_shows_all_metadata_and_selects_additional_images(
 
     assert viewer.image_index == 0
     assert viewer.metadata().filename == "01.png"
+    assert viewer.canvas.height() >= 360
+    assert viewer.details_button.text() == "Details"
+    assert viewer.details_button.isChecked() is False
+    assert viewer.metadata_panel.isHidden()
+    summary = viewer.summary_label.text()
+    assert "Attempt 1" in summary
+    assert "test/model" in summary
+    assert "64x48" in summary
     labels = {key: label.text() for key, label in viewer.metadata_labels.items()}
     assert "test/model" in labels["Model"]
     assert "1" in labels["Attempt"]
@@ -306,6 +314,13 @@ def test_attempt_viewer_shows_all_metadata_and_selects_additional_images(
     assert "REF-1" in labels["Attached references"]
     assert "REF-2" in labels["Missing references"]
     assert viewer.canvas.image_path.endswith("01.png")
+
+    viewer.details_button.click()
+    qapp.processEvents()
+    assert not viewer.metadata_panel.isHidden()
+    viewer.details_button.click()
+    qapp.processEvents()
+    assert viewer.metadata_panel.isHidden()
 
     viewer.show_attempt(store, "original", record, image_index=1)
     wait_until(lambda: viewer.canvas.image_path.endswith("02.webp"))
@@ -341,12 +356,14 @@ def test_attempt_viewer_single_attempt_filmstrip_navigates_all_images(
     )
 
     viewer = AttemptViewer(loader=ImageLoader(max_threads=1))
-    viewer.resize(500, 420)
+    viewer.resize(640, 520)
     viewer.show()
     viewer.show_attempt(store, "original", record)
     wait_until(lambda: viewer.canvas.has_image)
     qapp.processEvents()
 
+    assert viewer.filmstrip_container.isVisible()
+    assert viewer.canvas.height() >= 220
     assert viewer.filmstrip.count() == 2
     assert [item.filename for item in viewer.filmstrip_items] == [
         "01.png",
@@ -377,6 +394,31 @@ def test_attempt_viewer_single_attempt_filmstrip_navigates_all_images(
     qapp.processEvents()
     assert viewer.image_index == 1
     wait_until(lambda: viewer.canvas.image_path.endswith("02.webp"))
+    viewer.close()
+
+
+def test_attempt_viewer_summary_and_collapsed_metadata_keep_canvas_large(
+    qapp, make_store, asset_factory, add_attempt, wait_until
+):
+    store = make_store((asset_factory("A"),))
+    record = add_attempt(store, "A", number=1, cost=Decimal("0.0125"))
+
+    viewer = AttemptViewer(loader=ImageLoader(max_threads=1))
+    viewer.resize(700, 560)
+    viewer.show()
+    viewer.show_attempt(store, "original", record)
+    wait_until(lambda: viewer.canvas.has_image)
+    qapp.processEvents()
+
+    assert viewer.metadata_panel.isHidden()
+    assert viewer.canvas.height() >= 400
+    summary = viewer.summary_label.text()
+    assert "Attempt 1" in summary
+    assert "test/model" in summary
+    if record.cost_usd is not None:
+        assert "known ($0.0125)" in summary
+    else:
+        assert "unknown" in summary
     viewer.close()
 
 

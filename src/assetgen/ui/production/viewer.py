@@ -956,23 +956,41 @@ class AttemptViewer(QWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(0)
 
         toolbar = QHBoxLayout()
+        toolbar.setContentsMargins(0, 0, 0, 0)
         toolbar.setSpacing(4)
         self.fit_button = QPushButton("Fit")
         self.fit_button.setObjectName("viewerFitButton")
+        self.fit_button.setToolTip("Fit the image to the canvas")
+        self.fit_button.setAccessibleName("Fit image to window")
+        self.fit_button.setMinimumHeight(28)
         self.actual_size_button = QPushButton("1:1")
         self.actual_size_button.setObjectName("viewerActualSizeButton")
-        self.zoom_in_button = QPushButton("Zoom in")
-        self.zoom_in_button.setObjectName("viewerZoomInButton")
+        self.actual_size_button.setToolTip("Show the image at actual size")
+        self.actual_size_button.setAccessibleName("Actual size")
+        self.actual_size_button.setMinimumHeight(28)
         self.zoom_out_button = QPushButton("Zoom out")
         self.zoom_out_button.setObjectName("viewerZoomOutButton")
+        self.zoom_out_button.setToolTip("Zoom out")
+        self.zoom_out_button.setAccessibleName("Zoom out")
+        self.zoom_out_button.setMinimumHeight(28)
+        self.zoom_in_button = QPushButton("Zoom in")
+        self.zoom_in_button.setObjectName("viewerZoomInButton")
+        self.zoom_in_button.setToolTip("Zoom in")
+        self.zoom_in_button.setAccessibleName("Zoom in")
+        self.zoom_in_button.setMinimumHeight(28)
         self.fullscreen_button = QPushButton("Fullscreen")
         self.fullscreen_button.setObjectName("viewerFullscreenButton")
+        self.fullscreen_button.setToolTip("Toggle fullscreen presentation")
+        self.fullscreen_button.setAccessibleName("Fullscreen presentation")
+        self.fullscreen_button.setMinimumHeight(28)
         self.background_selector = QComboBox()
         self.background_selector.setObjectName("viewerBackgroundSelector")
         self.background_selector.setAccessibleName("Alpha background")
+        self.background_selector.setToolTip("Choose the alpha background")
+        self.background_selector.setMinimumHeight(28)
         for label, mode in (
             ("Checkerboard", "checkerboard"),
             ("Light", "light"),
@@ -982,22 +1000,40 @@ class AttemptViewer(QWidget):
             self.background_selector.addItem(label, mode)
         self.open_externally_button = QPushButton("Open externally")
         self.open_externally_button.setObjectName("viewerOpenExternallyButton")
+        self.open_externally_button.setToolTip(
+            "Open the selected image in the configured external viewer"
+        )
+        self.open_externally_button.setAccessibleName("Open image externally")
+        self.open_externally_button.setMinimumHeight(28)
         self.open_externally_button.setEnabled(False)
+        self.details_button = QPushButton("Details")
+        self.details_button.setObjectName("viewerDetailsButton")
+        self.details_button.setCheckable(True)
+        self.details_button.setToolTip("Show or hide image metadata")
+        self.details_button.setAccessibleName("Toggle image details")
+        self.details_button.setMinimumHeight(28)
         for widget in (
             self.fit_button,
             self.actual_size_button,
-            self.zoom_in_button,
             self.zoom_out_button,
+            self.zoom_in_button,
             self.fullscreen_button,
             self.background_selector,
             self.open_externally_button,
         ):
             toolbar.addWidget(widget)
         toolbar.addStretch(1)
+        toolbar.addWidget(self.details_button)
         layout.addLayout(toolbar)
+
+        self.summary_label = QLabel("No image")
+        self.summary_label.setObjectName("viewerSummaryLabel")
+        self.summary_label.setWordWrap(False)
+        layout.addWidget(self.summary_label)
 
         self.canvas = ImageCanvas(self, loader=loader)
         self.canvas.setObjectName("viewerCanvas")
+        self.canvas.setMinimumHeight(200)
         layout.addWidget(self.canvas, 1)
 
         self.filmstrip_container = QWidget(self)
@@ -1009,8 +1045,14 @@ class AttemptViewer(QWidget):
         navigation_row.setSpacing(4)
         self.previous_image_button = QPushButton("Previous image")
         self.previous_image_button.setObjectName("viewerPreviousImageButton")
+        self.previous_image_button.setToolTip("Show the previous image")
+        self.previous_image_button.setAccessibleName("Previous image")
+        self.previous_image_button.setMinimumHeight(28)
         self.next_image_button = QPushButton("Next image")
         self.next_image_button.setObjectName("viewerNextImageButton")
+        self.next_image_button.setToolTip("Show the next image")
+        self.next_image_button.setAccessibleName("Next image")
+        self.next_image_button.setMinimumHeight(28)
         self.image_position_label = QLabel("0 / 0")
         self.image_position_label.setObjectName("viewerImagePositionLabel")
         navigation_row.addWidget(self.previous_image_button)
@@ -1020,14 +1062,16 @@ class AttemptViewer(QWidget):
         filmstrip_layout.addLayout(navigation_row)
         self.filmstrip = QListWidget()
         self.filmstrip.setObjectName("viewerFilmstrip")
-        self.filmstrip.setMaximumHeight(96)
-        self.filmstrip.setIconSize(QSize(64, 64))
+        self.filmstrip.setMaximumHeight(84)
+        self.filmstrip.setIconSize(QSize(56, 56))
         self.filmstrip.setUniformItemSizes(True)
         filmstrip_layout.addWidget(self.filmstrip)
         self.filmstrip_container.setVisible(False)
         layout.addWidget(self.filmstrip_container)
 
-        metadata_grid = QGridLayout()
+        self.metadata_panel = QWidget(self)
+        self.metadata_panel.setObjectName("viewerMetadataPanel")
+        metadata_grid = QGridLayout(self.metadata_panel)
         metadata_grid.setContentsMargins(4, 4, 4, 4)
         metadata_grid.setHorizontalSpacing(8)
         metadata_grid.setVerticalSpacing(2)
@@ -1058,7 +1102,10 @@ class AttemptViewer(QWidget):
             metadata_grid.addWidget(value_label, row, 1)
             self.metadata_labels[key] = value_label
         metadata_grid.setColumnStretch(1, 1)
-        layout.addLayout(metadata_grid)
+        self.metadata_panel.setVisible(False)
+        layout.addWidget(self.metadata_panel, 0)
+
+        self.details_button.toggled.connect(self.metadata_panel.setVisible)
 
         self.fit_button.clicked.connect(lambda _=False: self.canvas.fit_to_window())
         self.actual_size_button.clicked.connect(
@@ -1188,7 +1235,7 @@ class AttemptViewer(QWidget):
             self._filmstrip_items = tuple(items)
             if items:
                 self.filmstrip.setCurrentRow(0)
-            self.filmstrip_container.setVisible(bool(items))
+            self.filmstrip_container.setVisible(len(items) > 1)
         finally:
             self.filmstrip.blockSignals(False)
             self._syncing_filmstrip = False
@@ -1303,6 +1350,7 @@ class AttemptViewer(QWidget):
         self.previous_image_button.setEnabled(False)
         self.next_image_button.setEnabled(False)
         self.canvas.clear_image()
+        self.summary_label.setText("No image")
         for label in self.metadata_labels.values():
             label.setText("—")
         self.open_externally_button.setEnabled(False)
@@ -1312,6 +1360,10 @@ class AttemptViewer(QWidget):
             label = self.metadata_labels.get(key)
             if label is not None:
                 label.setText(value)
+        self.summary_label.setText(
+            f"Attempt {metadata.attempt_number} · {metadata.model} · "
+            f"{metadata.width}x{metadata.height} · {metadata.cost_text}"
+        )
 
     # ---- controls --------------------------------------------------------
 

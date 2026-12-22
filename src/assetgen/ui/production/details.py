@@ -9,6 +9,7 @@ from typing import Any
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -71,6 +73,13 @@ _ATTEMPT_KEYS = (
 )
 
 __all__ = ["AssetDetailsPane", "PROMPT_AUTOSAVE_DELAY_MS"]
+
+
+def _repolish(widget: QWidget) -> None:
+    style = widget.style()
+    if style is not None:
+        style.unpolish(widget)
+        style.polish(widget)
 
 
 class AssetDetailsPane(QWidget):
@@ -139,19 +148,25 @@ class AssetDetailsPane(QWidget):
         self.setObjectName("assetDetailsPane")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea(self)
-        scroll.setObjectName("assetDetailsScrollArea")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        outer.addWidget(scroll)
+        outer.setSpacing(0)
+
+        self.scroll_area = QScrollArea(self)
+        self.scroll_area.setObjectName("assetDetailsScrollArea")
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        outer.addWidget(self.scroll_area, 1)
 
         content = QWidget()
         content.setObjectName("assetDetailsContent")
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(8)
-        scroll.setWidget(content)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(12)
+        self.scroll_area.setWidget(content)
 
+        # Header ---------------------------------------------------------
         header = QVBoxLayout()
         header.setSpacing(2)
         self.asset_id_label = QLabel("No asset selected")
@@ -171,37 +186,63 @@ class AssetDetailsPane(QWidget):
         )
         self.status_label = QLabel("Status: —")
         self.status_label.setObjectName("assetStatusLabel")
+        self.status_label.setProperty("badge", "pending")
         header.addWidget(self.asset_id_label)
         header.addWidget(self.title_label)
         header.addWidget(self.status_label)
         layout.addLayout(header)
 
-        # Requirements ---------------------------------------------------
-        self.requirements_group = QGroupBox("Requirements")
-        self.requirements_group.setObjectName("requirementsGroup")
-        requirements_layout = QVBoxLayout(self.requirements_group)
-        requirements_layout.setSpacing(3)
-        self.requirement_labels: dict[str, QLabel] = {}
-        self._requirement_values: dict[str, str] = {}
-        for key in _REQUIREMENT_KEYS:
-            label = QLabel(f"{key}: —")
-            label.setObjectName(f"requirement_{key.replace(' ', '_')}")
-            label.setWordWrap(True)
-            label.setTextInteractionFlags(
+        # Selected attempt (read-only historical candidate view) ---------
+        self.attempt_section = QGroupBox("Selected candidate")
+        self.attempt_section.setObjectName("attemptSection")
+        attempt_layout = QVBoxLayout(self.attempt_section)
+        attempt_layout.setSpacing(4)
+        self.attempt_summary_label = QLabel("No attempt selected")
+        self.attempt_summary_label.setObjectName("attemptSummaryLabel")
+        self.attempt_summary_label.setWordWrap(True)
+        summary_font = QFont(self.attempt_summary_label.font())
+        summary_font.setBold(True)
+        self.attempt_summary_label.setFont(summary_font)
+        attempt_layout.addWidget(self.attempt_summary_label)
+        self.attempt_status_label = QLabel("")
+        self.attempt_status_label.setObjectName("attemptStatusLabel")
+        self.attempt_status_label.setProperty("badge", "pending")
+        self.attempt_status_label.setVisible(False)
+        attempt_layout.addWidget(self.attempt_status_label)
+        attempt_grid = QGridLayout()
+        attempt_grid.setContentsMargins(0, 0, 0, 0)
+        attempt_grid.setHorizontalSpacing(10)
+        attempt_grid.setVerticalSpacing(3)
+        attempt_grid.setColumnStretch(0, 0)
+        attempt_grid.setColumnStretch(1, 1)
+        self.attempt_key_labels: dict[str, QLabel] = {}
+        self.attempt_value_labels: dict[str, QLabel] = {}
+        for row, key in enumerate(_ATTEMPT_KEYS):
+            key_label = QLabel(key)
+            key_label.setObjectName(f"attemptKey_{key.replace(' ', '_')}")
+            key_label.setProperty("muted", True)
+            value_label = QLabel("—")
+            value_label.setObjectName(f"attempt_{key.replace(' ', '_')}")
+            value_label.setWordWrap(True)
+            value_label.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse
             )
-            self.requirement_labels[key] = label
-            self._requirement_values[key] = "—"
-            requirements_layout.addWidget(label)
-        self.acceptance_label = self.requirement_labels["Acceptance"]
-        layout.addWidget(self.requirements_group)
-
-        # References -----------------------------------------------------
-        self.references_group = QGroupBox("References")
-        self.references_group.setObjectName("referencesGroup")
-        self.references_layout = QVBoxLayout(self.references_group)
-        self.references_layout.setSpacing(6)
-        layout.addWidget(self.references_group)
+            attempt_grid.addWidget(key_label, row, 0, Qt.AlignmentFlag.AlignTop)
+            attempt_grid.addWidget(value_label, row, 1)
+            self.attempt_key_labels[key] = key_label
+            self.attempt_value_labels[key] = value_label
+        attempt_layout.addLayout(attempt_grid)
+        self.attempt_prompt_label = QLabel("Recorded prompt (read-only)")
+        self.attempt_prompt_label.setObjectName("attemptPromptLabel")
+        attempt_layout.addWidget(self.attempt_prompt_label)
+        self.attempt_prompt_view = QPlainTextEdit()
+        self.attempt_prompt_view.setObjectName("attemptPromptView")
+        self.attempt_prompt_view.setAccessibleName("Historical attempt prompt")
+        self.attempt_prompt_view.setReadOnly(True)
+        self.attempt_prompt_view.setMinimumHeight(90)
+        attempt_layout.addWidget(self.attempt_prompt_view)
+        self.attempt_section.setVisible(False)
+        layout.addWidget(self.attempt_section)
 
         # Prompt ---------------------------------------------------------
         self.prompt_group = QGroupBox("Prompt")
@@ -255,39 +296,52 @@ class AssetDetailsPane(QWidget):
         prompt_layout.addWidget(self.prompt_error_label)
         layout.addWidget(self.prompt_group)
 
-        # Selected attempt (read-only historical view) -------------------
-        self.attempt_section = QGroupBox("Selected attempt (read-only)")
-        self.attempt_section.setObjectName("attemptSection")
-        attempt_layout = QVBoxLayout(self.attempt_section)
-        attempt_layout.setSpacing(3)
-        self.attempt_summary_label = QLabel("No attempt selected")
-        self.attempt_summary_label.setObjectName("attemptSummaryLabel")
-        self.attempt_summary_label.setWordWrap(True)
-        attempt_layout.addWidget(self.attempt_summary_label)
-        self.attempt_value_labels: dict[str, QLabel] = {}
-        for key in _ATTEMPT_KEYS:
-            label = QLabel(f"{key}: —")
-            label.setObjectName(f"attempt_{key.replace(' ', '_')}")
-            label.setWordWrap(True)
-            label.setTextInteractionFlags(
+        # Requirements ---------------------------------------------------
+        self.requirements_group = QGroupBox("Requirements")
+        self.requirements_group.setObjectName("requirementsGroup")
+        requirements_layout = QGridLayout(self.requirements_group)
+        requirements_layout.setHorizontalSpacing(10)
+        requirements_layout.setVerticalSpacing(3)
+        requirements_layout.setColumnStretch(0, 0)
+        requirements_layout.setColumnStretch(1, 1)
+        self.requirement_key_labels: dict[str, QLabel] = {}
+        self.requirement_labels: dict[str, QLabel] = {}
+        self._requirement_values: dict[str, str] = {}
+        for row, key in enumerate(_REQUIREMENT_KEYS):
+            key_label = QLabel(key)
+            key_label.setObjectName(f"requirementKey_{key.replace(' ', '_')}")
+            key_label.setProperty("muted", True)
+            value_label = QLabel("—")
+            value_label.setObjectName(f"requirement_{key.replace(' ', '_')}")
+            value_label.setWordWrap(True)
+            value_label.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse
             )
-            self.attempt_value_labels[key] = label
-            attempt_layout.addWidget(label)
-        self.attempt_prompt_label = QLabel("Recorded prompt (read-only)")
-        self.attempt_prompt_label.setObjectName("attemptPromptLabel")
-        attempt_layout.addWidget(self.attempt_prompt_label)
-        self.attempt_prompt_view = QPlainTextEdit()
-        self.attempt_prompt_view.setObjectName("attemptPromptView")
-        self.attempt_prompt_view.setAccessibleName("Historical attempt prompt")
-        self.attempt_prompt_view.setReadOnly(True)
-        self.attempt_prompt_view.setMinimumHeight(100)
-        attempt_layout.addWidget(self.attempt_prompt_view)
-        self.attempt_section.setVisible(False)
-        layout.addWidget(self.attempt_section)
+            requirements_layout.addWidget(
+                key_label, row, 0, Qt.AlignmentFlag.AlignTop
+            )
+            requirements_layout.addWidget(value_label, row, 1)
+            self.requirement_key_labels[key] = key_label
+            self.requirement_labels[key] = value_label
+            self._requirement_values[key] = "—"
+        self.acceptance_label = self.requirement_labels["Acceptance"]
+        layout.addWidget(self.requirements_group)
 
-        # Action buttons -------------------------------------------------
-        action_row = QHBoxLayout()
+        # References -----------------------------------------------------
+        self.references_group = QGroupBox("References")
+        self.references_group.setObjectName("referencesGroup")
+        self.references_layout = QVBoxLayout(self.references_group)
+        self.references_layout.setSpacing(6)
+        layout.addWidget(self.references_group)
+
+        # Pinned action footer -------------------------------------------
+        self.actions_bar = QWidget(self)
+        self.actions_bar.setObjectName("detailsActionBar")
+        actions_layout = QGridLayout(self.actions_bar)
+        actions_layout.setContentsMargins(8, 8, 8, 8)
+        actions_layout.setSpacing(6)
+        actions_layout.setColumnStretch(0, 1)
+        actions_layout.setColumnStretch(1, 1)
         self.generate_button = QPushButton("Generate")
         self.generate_button.setObjectName("generateButton")
         self.generate_button.setProperty("primary", True)
@@ -303,12 +357,21 @@ class AssetDetailsPane(QWidget):
         self.revoke_button.setToolTip(
             "Revoke the active approval while retaining masters, exports, and external files"
         )
-        action_row.addWidget(self.generate_button)
-        action_row.addWidget(self.compare_button)
-        action_row.addWidget(self.approve_button)
-        action_row.addWidget(self.revoke_button)
-        layout.addLayout(action_row)
-        layout.addStretch(1)
+        for button in (
+            self.generate_button,
+            self.approve_button,
+            self.compare_button,
+            self.revoke_button,
+        ):
+            button.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
+            button.setMinimumHeight(30)
+        actions_layout.addWidget(self.generate_button, 0, 0)
+        actions_layout.addWidget(self.approve_button, 0, 1)
+        actions_layout.addWidget(self.compare_button, 1, 0)
+        actions_layout.addWidget(self.revoke_button, 1, 1)
+        outer.addWidget(self.actions_bar, 0)
 
         # Register mutating buttons with the gate.
         for target in (
@@ -456,6 +519,10 @@ class AssetDetailsPane(QWidget):
             status_text = "Pending"
             self._revoke_intended = False
         self.status_label.setText(f"Status: {status_text}")
+        self.status_label.setProperty(
+            "badge", "approved" if status_text == "Approved" else "pending"
+        )
+        _repolish(self.status_label)
         self._apply_action_states()
 
         self._update_requirements(asset)
@@ -499,9 +566,11 @@ class AssetDetailsPane(QWidget):
         self.asset_id_label.setText("No asset selected")
         self.title_label.setText("")
         self.status_label.setText("Status: —")
+        self.status_label.setProperty("badge", "pending")
+        _repolish(self.status_label)
         self._requirement_values = {key: "—" for key in _REQUIREMENT_KEYS}
-        for key, label in self.requirement_labels.items():
-            label.setText(f"{key}: —")
+        for label in self.requirement_labels.values():
+            label.setText("—")
         self._clear_references()
         self._reference_entries = ()
         empty = QLabel("No references.")
@@ -517,8 +586,7 @@ class AssetDetailsPane(QWidget):
         rows = requirement_rows(asset)
         self._requirement_values = dict(rows)
         for key, label in self.requirement_labels.items():
-            value = self._requirement_values.get(key, "—")
-            label.setText(f"{key}: {value}")
+            label.setText(self._requirement_values.get(key, "—"))
 
     def requirement_rows(self) -> tuple[tuple[str, str], ...]:
         return tuple(self._requirement_values.items())
@@ -837,15 +905,18 @@ class AssetDetailsPane(QWidget):
         self,
         display: AttemptDisplay | AttemptRecord | None,
         prompt_text: str | None = None,
+        *,
+        approved: bool | None = None,
     ) -> None:
         if display is None:
             self._attempt_display = None
             self._attempt_values = {}
             self.attempt_section.setVisible(False)
+            self.attempt_status_label.setVisible(False)
             self.attempt_summary_label.setText("No attempt selected")
             self.attempt_prompt_view.clear()
-            for key, label in self.attempt_value_labels.items():
-                label.setText(f"{key}: —")
+            for label in self.attempt_value_labels.values():
+                label.setText("—")
             return
         if isinstance(display, AttemptRecord):
             if self._store is None:
@@ -860,12 +931,27 @@ class AssetDetailsPane(QWidget):
             f"Attempt {attempt.attempt_number} — {attempt.model}"
         )
         for key, label in self.attempt_value_labels.items():
-            value = self._attempt_values.get(key, "—")
-            label.setText(f"{key}: {value}")
+            label.setText(self._attempt_values.get(key, "—"))
+        self._update_attempt_status(approved)
         text = display.prompt_text if prompt_text is None else prompt_text
         self.attempt_prompt_view.setPlainText(text)
         self.attempt_prompt_view.setReadOnly(True)
         self.attempt_section.setVisible(True)
+
+    def _update_attempt_status(self, approved: bool | None) -> None:
+        if approved is None:
+            self.attempt_status_label.setVisible(False)
+            return
+        if approved:
+            text = "Approved candidate"
+            badge = "approved"
+        else:
+            text = "Not approved"
+            badge = "pending"
+        self.attempt_status_label.setText(text)
+        self.attempt_status_label.setProperty("badge", badge)
+        _repolish(self.attempt_status_label)
+        self.attempt_status_label.setVisible(True)
 
     @property
     def attempt_display(self) -> AttemptDisplay | None:
