@@ -191,7 +191,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _build_ui(self) -> None:
-        self.setMinimumSize(900, 600)
+        self.setMinimumSize(1000, 700)
         self.resize(1200, 800)
         central = QWidget(self)
         central.setObjectName("centralWidget")
@@ -201,7 +201,8 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
-        header = QHBoxLayout()
+        row1 = QHBoxLayout()
+        row1.setSpacing(10)
         self.title_label = QLabel("AssetGen")
         title_font = QFont(self.title_label.font())
         title_font.setBold(True)
@@ -210,10 +211,10 @@ class MainWindow(QMainWindow):
         self.title_label.setObjectName("appTitleLabel")
         self.project_label = QLabel("No project open")
         self.project_label.setObjectName("projectLabel")
-        header.addWidget(self.title_label)
-        header.addSpacing(12)
-        header.addWidget(self.project_label)
-        header.addStretch(1)
+        row1.addWidget(self.title_label)
+        row1.addSpacing(12)
+        row1.addWidget(self.project_label)
+        row1.addStretch(1)
 
         self.theme_selector = QComboBox()
         self.theme_selector.setObjectName("themeSelector")
@@ -237,10 +238,28 @@ class MainWindow(QMainWindow):
             Qt.ShortcutContext.ApplicationShortcut
         )
         self.open_settings_shortcut.activated.connect(self.open_settings_dialog)
-        header.addWidget(QLabel("Theme:"))
-        header.addWidget(self.theme_selector)
-        header.addWidget(self.open_settings_button)
-        layout.addLayout(header)
+        row1.addWidget(QLabel("Theme:"))
+        row1.addWidget(self.theme_selector)
+        row1.addWidget(self.open_settings_button)
+        layout.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(6)
+        self._nav_group = QButtonGroup(self)
+        self._nav_group.setExclusive(True)
+        for index, name in enumerate(NAV_DESTINATIONS):
+            button = QPushButton(name)
+            button.setObjectName(f"nav{name}")
+            button.setCheckable(True)
+            button.setAccessibleName(f"{name} workspace")
+            button.setToolTip(f"Open the {name} workspace")
+            button.clicked.connect(
+                lambda checked=False, destination=name: self.navigate_to(destination)
+            )
+            self._nav_group.addButton(button, index)
+            self.navigation_buttons[name] = button
+            row2.addWidget(button)
+        row2.addSpacing(12)
 
         self.top_bar = QWidget(self)
         self.top_bar.setObjectName("persistentTopBar")
@@ -270,7 +289,8 @@ class MainWindow(QMainWindow):
         self.project_cost_label = QLabel("Project cost: —")
         self.project_cost_label.setObjectName("topBarProjectCostLabel")
         top_layout.addWidget(self.project_cost_label, 1)
-        layout.addWidget(self.top_bar)
+        row2.addWidget(self.top_bar, 1)
+        layout.addLayout(row2)
 
         self.read_only_banner = QLabel(READ_ONLY_EXPLANATION)
         self.read_only_banner.setObjectName("readOnlyBanner")
@@ -280,25 +300,6 @@ class MainWindow(QMainWindow):
         )
         self.read_only_banner.setVisible(False)
         layout.addWidget(self.read_only_banner)
-
-        nav_layout = QHBoxLayout()
-        nav_layout.setSpacing(6)
-        self._nav_group = QButtonGroup(self)
-        self._nav_group.setExclusive(True)
-        for index, name in enumerate(NAV_DESTINATIONS):
-            button = QPushButton(name)
-            button.setObjectName(f"nav{name}")
-            button.setCheckable(True)
-            button.setAccessibleName(f"{name} workspace")
-            button.setToolTip(f"Open the {name} workspace")
-            button.clicked.connect(
-                lambda checked=False, destination=name: self.navigate_to(destination)
-            )
-            self._nav_group.addButton(button, index)
-            self.navigation_buttons[name] = button
-            nav_layout.addWidget(button)
-        nav_layout.addStretch(1)
-        layout.addLayout(nav_layout)
 
         self.content_stack = QStackedWidget()
         self.content_stack.setObjectName("contentStack")

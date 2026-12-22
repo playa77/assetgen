@@ -201,3 +201,23 @@ def test_theme_manager_palette_uses_theme_tokens(qapp):
         DARK_THEME["accent"].lower()
     )
     assert QColor(DARK_THEME["surface"]).isValid()
+
+
+def test_stylesheet_defines_badges_toolbar_and_action_footer_states(qapp):
+    ThemeManager.apply("light")
+    light_stylesheet = qapp.styleSheet()
+    assert 'QLabel[badge="approved"]' in light_stylesheet
+    assert 'QLabel[badge="pending"]' in light_stylesheet
+    assert 'QPushButton[danger="true"]' in light_stylesheet
+    assert "detailsActionBar" in light_stylesheet
+    assert "QToolBar" in light_stylesheet
+    assert LIGHT_THEME["accent"].lower() in light_stylesheet.lower()
+
+    ThemeManager.apply("dark")
+    dark_stylesheet = qapp.styleSheet()
+    assert 'QLabel[badge="approved"]' in dark_stylesheet
+    assert "detailsActionBar" in dark_stylesheet
+    assert "QToolBar" in dark_stylesheet
+    assert dark_stylesheet != light_stylesheet
+    assert DARK_THEME["accent"].lower() in dark_stylesheet.lower()
+    ThemeManager.apply("system")

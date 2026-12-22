@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QPoint
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QPushButton
 
@@ -781,6 +782,56 @@ def test_close_during_running_job_is_non_blocking_and_choices_work(
         second_gate.set()
         if window.isVisible():
             window.close()
+
+
+def test_main_window_compacts_header_navigation_and_status_rows(qapp, tmp_path):
+    settings = AppSettings.load(tmp_path / "settings.json")
+    window = MainWindow(settings=settings, credentials=_credentials())
+    try:
+        window.show()
+        qapp.processEvents()
+        assert window.minimumWidth() == 1000
+        assert window.minimumHeight() == 700
+        assert list(window.navigation_buttons) == [
+            "Production",
+            "Review",
+            "Inventory",
+            "Project",
+        ]
+        widgets = [
+            window.title_label,
+            window.project_label,
+            window.theme_selector,
+            window.open_settings_button,
+            *window.navigation_buttons.values(),
+            window.set_selector,
+            window.progress_label,
+            window.model_label,
+            window.activity_label,
+            window.session_cost_label,
+            window.project_cost_label,
+        ]
+        for widget in widgets:
+            assert widget is not None
+            assert window.isAncestorOf(widget)
+            assert widget.isVisible()
+
+        title_top = window.title_label.mapTo(window, QPoint(0, 0)).y()
+        status_bottom = (
+            window.project_cost_label.mapTo(window, QPoint(0, 0)).y()
+            + window.project_cost_label.height()
+        )
+        assert status_bottom - title_top < 160
+
+        row_center = (
+            window.set_selector.mapTo(window, QPoint(0, 0)).y()
+            + window.set_selector.height() / 2
+        )
+        for name, button in window.navigation_buttons.items():
+            center = button.mapTo(window, QPoint(0, 0)).y() + button.height() / 2
+            assert abs(center - row_center) <= 2, (name, center, row_center)
+    finally:
+        window.close()
 
 
 def test_main_window_default_provider_factory_uses_settings_endpoint(qapp, tmp_path):

@@ -23,8 +23,10 @@ from assetgen.generation import (
     ProviderResult,
 )
 from assetgen.generation.service import AttemptRecorder
+from assetgen.sets import SetService
 from assetgen.ui.production.approval_dialog import ApprovalDecision, ApprovalDialog
 from assetgen.ui.production.controller import ProductionController
+from assetgen.ui.production.viewmodels import build_asset_items
 from assetgen.ui.production.workspace import ProductionWorkspace
 
 MODEL = ModelInfo(
@@ -448,3 +450,252 @@ def test_single_attempt_viewer_additional_image_does_not_change_approval_target(
     assert approval is not None
     assert approval.attempt_number == 1
     assert approval.master_sha256 == hashlib.sha256(primary).hexdigest()
+
+
+def test_right_click_candidate_set_as_approved_switches_approval_and_marks_strip(
+    qapp, make_store, asset_factory, add_attempt, approve_asset, wait_until
+):
+    store = make_store((asset_factory("A", size=(8, 8)),))
+    attempt1 = add_attempt(store, "A", number=1, model="test/model")
+    attempt2 = add_attempt(store, "A", number=2, model="test/model")
+    approve_asset(store, "A", 2)
+
+    provider = FakeProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = ProductionController(
+        store, provider, workspace=workspace, actor="Operator"
+    )
+    qapp.processEvents()
+    strip = workspace.candidate_strip
+    assert strip.approved_attempt_number() == 2
+
+    strip.select_attempt(1)
+    wait_until(
+        lambda: controller.viewer.metadata() is not None
+        and controller.viewer.metadata().attempt_number == 1
+        and controller.viewer.canvas.image_path is not None
+        and "/001/" in controller.viewer.canvas.image_path
+        and controller.viewer.canvas.image_path.endswith(
+            attempt1.primary_image_filename
+        )
+    )
+    assert controller.viewer_stack.currentWidget() is controller.viewer
+
+    menu = strip.context_menu_for(1)
+    approve_action = next(
+        action
+        for action in menu.actions()
+        if action.objectName() == "candidateSetApprovedAction"
+    )
+    assert approve_action.isEnabled()
+
+    captured: list[ApprovalDialog] = []
+    driver = ModalDriver(qapp)
+    driver.on(ApprovalDialog, approve_dialog(captured))
+    # QAction.trigger() is a void slot (returns None); the modal loop still runs.
+    driver.run(approve_action.trigger)
+    assert driver.error is None
+    assert len(captured) == 1 and "1" in captured[0].attempt_label.text()
+
+    approval = ApprovalService(store).current_approval("original", "A")
+    assert approval is not None
+    assert approval.attempt_number == 1
+    export_bytes = (store.root / approval.export_path).read_bytes()
+    attempt1_bytes = (
+        store.paths.attempt_dir("original", "A", 1)
+        / attempt1.primary_image_filename
+    ).read_bytes()
+    attempt2_bytes = (
+        store.paths.attempt_dir("original", "A", 2)
+        / attempt2.primary_image_filename
+    ).read_bytes()
+    assert export_bytes == attempt1_bytes
+    assert export_bytes != attempt2_bytes
+
+    events = [
+        event for event in store.events.read() if event.type == "approval.granted"
+    ]
+    assert events[-1].payload["previous_approval"]["attempt_number"] == 2
+
+    assert strip.approved_attempt_number() == 1
+    assert strip.selected_attempt_number() == 1
+    assert workspace.selected_attempt_number == 1
+    assert workspace.details.attempt_status_label.text() == "Approved candidate"
+    assert workspace.viewer_status_badge.text() == "Approved"
+    assert workspace.details.status_label.text().endswith("Approved")
+    assert not workspace.approve_action.isEnabled()
+    assert controller.viewer.metadata().attempt_number == 1
+    item = next(
+        item for item in build_asset_items(store, "original")
+        if item.asset.id == "A"
+    )
+    assert item.approved_attempt_number == 1
+    assert item.thumbnail_source == "approved"
+
+
+def test_right_click_already_approved_and_read_only_never_call_service(
+    qapp, make_store, asset_factory, add_attempt, approve_asset, wait_until
+):
+    store = make_store((asset_factory("A", size=(8, 8)),))
+    add_attempt(store, "A", number=1, model="test/model")
+    add_attempt(store, "A", number=2, model="test/model")
+    approve_asset(store, "A", 2)
+
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = ProductionController(
+        store, FakeProvider(), workspace=workspace, actor="Operator"
+    )
+    qapp.processEvents()
+    approve_calls: list[tuple] = []
+
+    def guard(*args, **kwargs):
+        approve_calls.append((args, kwargs))
+        raise AssertionError("approval service must not be called")
+
+    controller.approval_service.approve = guard  # type: ignore[method-assign]
+    strip = workspace.candidate_strip
+
+    menu = strip.context_menu_for(2)
+    approved_action = next(
+        action
+        for action in menu.actions()
+        if action.objectName() == "candidateSetApprovedAction"
+    )
+    assert approved_action.isEnabled() is False
+    approved_action.trigger()
+    qapp.processEvents()
+    assert controller.last_approval_dialog is None
+    assert (
+        ApprovalService(store).current_approval("original", "A").attempt_number == 2
+    )
+    assert approve_calls == []
+
+    workspace.mutation_gate.set_read_only(True, "read-only")
+    qapp.processEvents()
+    menu = strip.context_menu_for(1)
+    read_only_action = next(
+        action
+        for action in menu.actions()
+        if action.objectName() == "candidateSetApprovedAction"
+    )
+    assert read_only_action.isEnabled() is False
+    read_only_action.trigger()
+    qapp.processEvents()
+    assert controller.last_approval_dialog is None
+    assert (
+        ApprovalService(store).current_approval("original", "A").attempt_number == 2
+    )
+    assert approve_calls == []
+
+    strip.select_attempt(1)
+    wait_until(
+        lambda: controller.viewer.metadata() is not None
+        and controller.viewer.metadata().attempt_number == 1
+    )
+    assert workspace.selected_attempt_number == 1
+    assert controller.viewer_stack.currentWidget() is controller.viewer
+
+
+def test_selection_and_set_switch_sync_viewer(
+    qapp, make_store, asset_factory, add_attempt, approve_asset, wait_until
+):
+    store = make_store(
+        (
+            asset_factory("A", order=10, title="Alpha"),
+            asset_factory("B", order=20, title="Beta"),
+        )
+    )
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    approve_asset(store, "A", 1)
+    add_attempt(store, "B", number=1)
+
+    workspace = ProductionWorkspace(store=store)
+    controller = ProductionController(
+        store, FakeProvider(), workspace=workspace, actor="Operator"
+    )
+
+    workspace.select_asset("A")
+    wait_until(
+        lambda: controller.viewer.metadata() is not None
+        and controller.viewer.metadata().asset_id == "A"
+        and controller.viewer.metadata().attempt_number == 1
+    )
+    assert workspace.candidate_strip.selected_attempt_number() == 1
+    assert controller.viewer_stack.currentWidget() is controller.viewer
+
+    workspace.select_asset("B")
+    wait_until(
+        lambda: controller.viewer.metadata() is not None
+        and controller.viewer.metadata().asset_id == "B"
+        and controller.viewer.metadata().attempt_number == 1
+    )
+    assert controller.viewer.attempt is not None
+    assert controller.viewer.attempt.asset_id == "B"
+    assert "B" in workspace.viewer_heading_label.text()
+
+    workspace.select_asset("A")
+    wait_until(
+        lambda: controller.viewer.metadata() is not None
+        and controller.viewer.metadata().asset_id == "A"
+        and controller.viewer.metadata().attempt_number == 1
+    )
+    strip = workspace.candidate_strip
+    assert workspace.selected_attempt_number == 1
+
+    # Select candidate 2 so clicking candidate 1 emits a real selection change
+    # while the comparison is on screen.
+    strip.select_attempt(2)
+    wait_until(
+        lambda: controller.viewer.metadata() is not None
+        and controller.viewer.metadata().asset_id == "A"
+        and controller.viewer.metadata().attempt_number == 2
+    )
+    assert controller.open_comparison("A", 2) is True
+    assert controller.viewer_stack.currentWidget() is controller.comparison
+    strip.select_attempt(1)
+    wait_until(
+        lambda: controller.viewer.metadata() is not None
+        and controller.viewer.metadata().attempt_number == 1
+    )
+    assert controller.viewer_stack.currentWidget() is controller.viewer
+    assert controller.comparison.left_attempt is None
+    assert workspace.selected_attempt_number == 1
+
+    backup = SetService(store).create_empty("Backup")
+    assert backup.set_id == "backup"
+    add_attempt(store, "A", number=1, set_id="backup")
+
+    workspace.select_asset("B")
+    wait_until(
+        lambda: controller.viewer.metadata() is not None
+        and controller.viewer.metadata().asset_id == "B"
+    )
+    workspace.switch_set("backup")
+    qapp.processEvents()
+    assert workspace.active_set_id == "backup"
+    assert workspace.selected_asset_id is None
+    assert controller.viewer.attempt is None
+
+    workspace.select_asset("A")
+    wait_until(
+        lambda: controller.viewer.attempt is not None
+        and controller.viewer.attempt.set_id == "backup"
+        and controller.viewer.metadata().attempt_number == 1
+    )
+    workspace.switch_set("original")
+    wait_until(
+        lambda: controller.viewer.attempt is not None
+        and controller.viewer.attempt.set_id == "original"
+        and controller.viewer.attempt.asset_id == "B"
+    )
+    workspace.switch_set("backup")
+    qapp.processEvents()
+    assert controller.viewer.attempt is not None
+    assert controller.viewer.attempt.set_id == "backup"
+    assert controller.viewer.attempt.asset_id == "A"
+    assert controller.viewer.metadata().attempt_number == 1
+    assert workspace.selected_asset_id == "A"
+    assert workspace.selected_attempt_number == 1

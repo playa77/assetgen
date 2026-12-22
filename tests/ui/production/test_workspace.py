@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from assetgen.domain.models import ImageFormat
+from assetgen.generation import ProviderImage
 from assetgen.project.secrets import CredentialService
 from assetgen.project.settings import AppSettings
 from assetgen.project.store import ProjectStore
@@ -14,10 +15,19 @@ from assetgen.ui.controllers import MutationGate
 from assetgen.ui.main_window import MainWindow
 from assetgen.ui.production import ProductionWorkspace
 from assetgen.ui.production.workspace import WORKSPACE_STATE_KEY
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeySequence, QTextCursor
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QListView, QPushButton, QSplitter, QToolBar
+from PySide6.QtWidgets import (
+    QListView,
+    QMenu,
+    QPushButton,
+    QSplitter,
+    QToolBar,
+    QToolButton,
+)
+
+from .conftest import png_bytes
 
 
 def _asset_with_attempt(store, add_attempt, asset_id, number=1, **kwargs):
@@ -51,10 +61,18 @@ def test_three_pane_layout_signals_actions_and_buttons(
     assert workspace.asset_browser is workspace.browser
     assert workspace.details_pane is workspace.details
     assert isinstance(workspace.toolbar, QToolBar)
+    assert isinstance(workspace.production_menu, QMenu)
+    assert workspace.viewer_host is not None
+    assert workspace.candidate_strip is not None
+    assert isinstance(workspace.actions_button, QToolButton)
+    assert workspace.actions_button.text() == "Actions"
+    assert workspace.actions_button.menu() is workspace.production_menu
+    assert workspace.actions_button.popupMode() == QToolButton.ToolButtonPopupMode.InstantPopup
 
     # Required signals exist with the exact names.
     for name in (
         "asset_selected",
+        "attempt_selected",
         "next_requested",
         "generate_requested",
         "approve_requested",
@@ -65,7 +83,7 @@ def test_three_pane_layout_signals_actions_and_buttons(
     ):
         assert hasattr(workspace, name), name
 
-    actions = (
+    shortcut_actions = (
         workspace.next_action,
         workspace.search_action,
         workspace.previous_asset_action,
@@ -74,9 +92,23 @@ def test_three_pane_layout_signals_actions_and_buttons(
         workspace.generate_action,
         workspace.approve_action,
     )
-    for action in actions:
-        assert action.shortcut().toString() != ""
+    menu_actions = (
+        *shortcut_actions,
+        workspace.revoke_action,
+        workspace.cancel_queued_action,
+    )
+    for action in menu_actions:
         assert action in workspace.production_menu.actions()
+    for action in shortcut_actions:
+        assert action.shortcut().toString() != ""
+    for action in (
+        workspace.next_action,
+        workspace.compare_action,
+        workspace.generate_action,
+        workspace.approve_action,
+        workspace.revoke_action,
+        workspace.cancel_queued_action,
+    ):
         assert action in workspace.toolbar.actions()
     assert workspace.next_action.shortcut() == QKeySequence("N")
     assert workspace.compare_action.shortcut() == QKeySequence("C")
@@ -124,15 +156,30 @@ def test_three_pane_layout_signals_actions_and_buttons(
     assert compared.at(0)[0] == "B"
     assert compared.at(0)[1] == 1
 
-    # Selecting an older attempt approves that exact attempt unless cleared.
+    # The approved attempt is selected by default, so approval is already
+    # satisfied until an unapproved attempt is explicitly selected.
     workspace.select_asset("C")
+    assert workspace.candidate_strip.approved_attempt_number() == 2
+    assert workspace.candidate_strip.selected_attempt_number() == 2
+    assert workspace.selected_attempt_number == 2
+    assert workspace.approve_action.isEnabled() is False
+    assert workspace.details.approve_button.isEnabled() is False
     workspace.select_attempt(1)
     assert workspace.selected_attempt_number == 1
+    assert workspace.approve_action.isEnabled()
+    assert workspace.details.approve_button.isEnabled()
+    count_before = approved.count()
     workspace.approve_action.trigger()
+    assert approved.count() == count_before + 1
     assert approved.at(approved.count() - 1)[0] == 1
     workspace.select_attempt(None)
+    assert workspace.candidate_strip.selected_attempt_number() is None
+    assert workspace.selected_attempt_number is None
+    assert workspace.approve_action.isEnabled() is False
+    assert workspace.details.approve_button.isEnabled() is False
+    count_before = approved.count()
     workspace.approve_action.trigger()
-    assert approved.at(approved.count() - 1)[0] == 2
+    assert approved.count() == count_before
 
     # Assets with Generate: no or no attempts disable invalid actions.
     workspace.select_asset("A")
@@ -828,3 +875,428 @@ def test_per_set_switching_preserves_and_persists_ui_state(
     assert reopened.pane_sizes() == backup_sizes
     assert reopened.details.attempt_prompt_view.toPlainText() == "Backup B attempt"
     reopened.close()
+
+
+def test_workspace_candidate_strip_lists_all_attempts_and_defaults_to_approved(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store(
+        (
+            asset_factory("A", order=10, title="Alpha"),
+            asset_factory("B", order=20, title="Beta"),
+            asset_factory("C", order=30, title="Gamma"),
+        )
+    )
+    for number in (1, 2, 3):
+        add_attempt(store, "A", number=number)
+    approve_asset(store, "A", 2)
+    add_attempt(store, "B", number=1)
+    add_attempt(store, "B", number=2)
+
+    workspace = ProductionWorkspace(store=store)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+
+    workspace.select_asset("A")
+    assert tuple(
+        item.attempt_number for item in workspace.candidate_strip.candidates()
+    ) == (1, 2, 3)
+    assert workspace.candidate_strip.approved_attempt_number() == 2
+    assert workspace.candidate_strip.selected_attempt_number() == 2
+    assert workspace.selected_attempt_number == 2
+    assert dict(workspace.details.attempt_rows())["Attempt"] == "2"
+    heading = workspace.viewer_heading_label.text()
+    assert "A" in heading
+    assert "Alpha" in heading
+    assert workspace.viewer_status_badge.text() == "Approved"
+    assert workspace.viewer_status_badge.property("badge") == "approved"
+
+    workspace.select_asset("B")
+    assert workspace.candidate_strip.selected_attempt_number() == 2
+    assert workspace.selected_attempt_number == 2
+    assert workspace.viewer_status_badge.text() == "Pending"
+    assert workspace.viewer_status_badge.property("badge") == "pending"
+
+    workspace.select_asset("C")
+    assert workspace.candidate_strip.candidates() == ()
+    assert workspace.selected_attempt_number is None
+    assert workspace.details.attempt_section.isHidden()
+    assert workspace.viewer_status_badge.text() == "Pending"
+
+    workspace.clear_project()
+    assert workspace.viewer_heading_label.text() == "Select an asset"
+    assert workspace.viewer_status_badge.isHidden()
+    assert workspace.viewer_empty_label.isVisible()
+    assert workspace.candidate_strip.candidates() == ()
+    workspace.close()
+
+
+def test_workspace_clicking_candidate_updates_details_selection_and_emits_attempt_selected(
+    qapp, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A", title="Alpha"),))
+    for number in (1, 2, 3):
+        add_attempt(store, "A", number=number)
+    workspace = ProductionWorkspace(store=store)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+    selected_attempts = QSignalSpy(workspace.attempt_selected)
+
+    workspace.select_asset("A")
+    assert workspace.selected_attempt_number == 3
+    assert workspace.candidate_strip.selected_attempt_number() == 3
+    assert selected_attempts.count() == 0
+
+    workspace.candidate_strip.select_attempt(1)
+    qapp.processEvents()
+    assert selected_attempts.count() == 1
+    assert tuple(selected_attempts.at(0)) == (1,)
+    assert workspace.selected_attempt_number == 1
+    assert workspace.candidate_strip.selected_attempt_number() == 1
+    assert dict(workspace.details.attempt_rows())["Attempt"] == "1"
+
+    workspace.select_attempt(2)
+    qapp.processEvents()
+    assert selected_attempts.count() == 2
+    assert tuple(selected_attempts.at(1)) == (2,)
+    assert workspace.candidate_strip.selected_attempt_number() == 2
+    assert dict(workspace.details.attempt_rows())["Attempt"] == "2"
+
+    workspace.select_attempt(None)
+    qapp.processEvents()
+    assert workspace.details.attempt_section.isHidden()
+    assert workspace.candidate_strip.selected_attempt_number() is None
+    assert workspace.selected_attempt_number is None
+    workspace.close()
+
+
+def test_workspace_candidate_context_menu_emits_approve_and_compare_requests(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("A", title="Alpha"),))
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    approve_asset(store, "A", 1)
+    gate = MutationGate()
+    workspace = ProductionWorkspace(store=store, mutation_gate=gate)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+    workspace.select_asset("A")
+    assert workspace.selected_attempt_number == 1
+    strip = workspace.candidate_strip
+    approved = QSignalSpy(workspace.approve_requested)
+    compared = QSignalSpy(workspace.compare_requested)
+
+    menu = strip.context_menu_for(2)
+    assert menu is not None
+    approve_action = next(
+        action
+        for action in menu.actions()
+        if action.objectName() == "candidateSetApprovedAction"
+    )
+    approve_action.trigger()
+    qapp.processEvents()
+    assert approved.count() == 1
+    assert tuple(approved.at(0)) == (2,)
+    assert workspace.selected_attempt_number == 2
+    assert strip.selected_attempt_number() == 2
+
+    compare_action = next(
+        action
+        for action in menu.actions()
+        if action.objectName() == "candidateCompareAction"
+    )
+    compare_action.trigger()
+    qapp.processEvents()
+    assert compared.count() == 1
+    assert tuple(compared.at(0)) == ("A", 2)
+
+    approved_before = approved.count()
+    menu_for_approved = strip.context_menu_for(1)
+    approved_menu_action = next(
+        action
+        for action in menu_for_approved.actions()
+        if action.objectName() == "candidateSetApprovedAction"
+    )
+    assert approved_menu_action.isEnabled() is False
+    approved_menu_action.trigger()
+    assert approved.count() == approved_before
+
+    gate.set_read_only(True)
+    qapp.processEvents()
+    assert strip._read_only is True
+    read_only_menu = strip.context_menu_for(2)
+    read_only_approve = next(
+        action
+        for action in read_only_menu.actions()
+        if action.objectName() == "candidateSetApprovedAction"
+    )
+    assert read_only_approve.isEnabled() is False
+    read_only_approve.trigger()
+    assert approved.count() == approved_before
+    workspace.close()
+
+
+def test_workspace_candidate_right_click_selects_clicked_card_before_approval(
+    qapp, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A", title="Alpha"),))
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    workspace = ProductionWorkspace(store=store)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+    workspace.select_asset("A")
+    assert workspace.selected_attempt_number == 2
+    strip = workspace.candidate_strip
+    approved = QSignalSpy(workspace.approve_requested)
+
+    def fake_exec(menu, global_pos):
+        action = next(
+            action
+            for action in menu.actions()
+            if action.objectName() == "candidateSetApprovedAction"
+        )
+        action.trigger()
+
+    strip._exec_menu = fake_exec
+    qapp.processEvents()
+    rect = strip.list_view.visualRect(strip.model.index(0, 0))
+    QTest.mouseClick(
+        strip.list_view.viewport(),
+        Qt.MouseButton.RightButton,
+        Qt.KeyboardModifier.NoModifier,
+        rect.center(),
+    )
+    qapp.processEvents()
+    assert approved.count() == 1
+    assert tuple(approved.at(0)) == (1,)
+    assert workspace.selected_attempt_number == 1
+    # Deliver deferred menu deletions before the workspace is destroyed.
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    workspace.close()
+
+
+def test_workspace_canvas_is_dominant_and_metadata_collapsed_without_controller(
+    qapp, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A", title="Alpha"),))
+    add_attempt(store, "A", number=1)
+    workspace = ProductionWorkspace(store=store)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+    workspace.select_asset("A")
+    qapp.processEvents()
+
+    sizes = workspace.splitter.sizes()
+    assert len(sizes) == 3
+    assert all(size > 0 for size in sizes)
+    assert abs(sum(sizes) - workspace.splitter.width()) <= 20
+    assert sizes[1] > sizes[0]
+    assert sizes[1] > sizes[2]
+    assert workspace.viewer_host.height() >= 250
+    assert workspace.candidate_strip.height() <= 220
+    assert workspace.viewer_empty_label.isVisible() is False
+    layout = workspace.viewer_pane.layout()
+    assert layout is not None
+    assert layout.count() == 3
+    assert layout.itemAt(0).layout() is not None
+    assert layout.itemAt(1).widget() is workspace.viewer_host
+    assert layout.itemAt(2).widget() is workspace.candidate_strip
+    assert getattr(workspace, "viewer_placeholder_label", None) is None
+    workspace.close()
+
+
+def test_production_preview_canvas_is_large_in_main_window(
+    qapp, tmp_path, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("A", size=(64, 64)),))
+    colors = (
+        (210, 40, 40, 255),
+        (40, 210, 40, 255),
+        (40, 40, 210, 255),
+    )
+    for number, color in enumerate(colors, start=1):
+        add_attempt(
+            store,
+            "A",
+            number=number,
+            images=(
+                ProviderImage(
+                    png_bytes(size=(64, 64), color=color), "image/png"
+                ),
+            ),
+        )
+    approve_asset(store, "A", 2)
+
+    settings = AppSettings.load(tmp_path / "settings.json")
+    window = MainWindow(
+        settings=settings,
+        credentials=CredentialService(env={}, keyring_backend=None),
+    )
+    try:
+        window.resize(1440, 900)
+        window.set_project(store)
+        window.show()
+        qapp.processEvents()
+        ws = window.production_workspace
+        assert ws is not None
+        ws.select_asset("A")
+        ctrl = window.production_controller
+        assert ctrl is not None
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not ctrl.viewer.canvas.has_image:
+            qapp.processEvents()
+            time.sleep(0.01)
+        qapp.processEvents()
+        assert ctrl.viewer.canvas.has_image
+
+        assert ctrl.viewer.metadata_panel.isHidden()
+        assert ctrl.viewer.canvas.height() >= 300
+        assert ctrl.viewer.canvas.height() >= 0.55 * ctrl.viewer_stack.height()
+        assert ws.candidate_strip.isVisible()
+        assert ws.candidate_strip.height() <= 220
+        assert ctrl.viewer_stack.currentWidget() is ctrl.viewer
+        assert ws.splitter.widget(1) is ws.center_pane
+        assert ws.viewer_host.layout().count() == 1
+    finally:
+        window.close()
+        qapp.processEvents()
+
+
+def test_default_viewer_fit_shows_whole_large_image_and_explicit_zoom_persists(
+    qapp, tmp_path, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A", size=(1024, 1024)),))
+    add_attempt(
+        store,
+        "A",
+        number=1,
+        images=(
+            ProviderImage(
+                png_bytes(size=(1024, 1024), color=(80, 140, 100, 255)),
+                "image/png",
+            ),
+        ),
+    )
+    settings_path = tmp_path / "settings.json"
+    settings = AppSettings.load(settings_path)
+    window = MainWindow(
+        settings=settings,
+        credentials=CredentialService(env={}, keyring_backend=None),
+    )
+    reopened = None
+    try:
+        window.resize(1440, 900)
+        window.set_project(store)
+        window.show()
+        qapp.processEvents()
+        workspace = window.production_workspace
+        controller = window.production_controller
+        assert workspace is not None and controller is not None
+        workspace.select_asset("A")
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not controller.viewer.canvas.has_image:
+            qapp.processEvents()
+            time.sleep(0.01)
+        qapp.processEvents()
+        canvas = controller.viewer.canvas
+        assert canvas.has_image
+        assert canvas.image_size.width() == 1024
+        assert canvas.is_fit_mode is True
+        assert canvas.horizontalScrollBar().maximum() == 0
+        assert canvas.verticalScrollBar().maximum() == 0
+        assert canvas.zoom_factor < 1.0
+
+        canvas.set_zoom(1.5)
+        qapp.processEvents()
+        assert canvas.is_fit_mode is False
+        workspace.persist_state()
+        qapp.processEvents()
+        project_uuid = store.load_config().project_uuid
+        saved_state = AppSettings.load(settings_path).window_state[
+            WORKSPACE_STATE_KEY
+        ]["projects"][project_uuid]["sets"]["original"]
+        assert saved_state["viewer_fit"] is False
+        assert saved_state["viewer_zoom"] == 1.5
+        window.close()
+        qapp.processEvents()
+        window = None
+
+        saved = AppSettings.load(settings_path)
+        reopened = MainWindow(
+            settings=saved,
+            credentials=CredentialService(env={}, keyring_backend=None),
+        )
+        reopened.resize(1440, 900)
+        reopened.set_project(store)
+        reopened.show()
+        qapp.processEvents()
+        reopened_controller = reopened.production_controller
+        assert reopened_controller is not None
+        reopened_canvas = reopened_controller.viewer.canvas
+        assert reopened_canvas.is_fit_mode is False
+        assert abs(reopened_canvas.zoom_factor - 1.5) < 1e-6
+    finally:
+        for widget in (reopened, window):
+            if widget is not None:
+                try:
+                    widget.close()
+                except Exception:
+                    pass
+        qapp.processEvents()
+
+
+def test_legacy_workspace_state_without_viewer_fit_derives_fit_from_zoom(
+    qapp, tmp_path, make_store, asset_factory
+):
+    store = make_store((asset_factory("A"),))
+    project_uuid = store.load_config().project_uuid
+    for index, (zoom, expected_fit) in enumerate(((1.0, True), (1.75, False))):
+        settings = AppSettings.load(tmp_path / f"legacy-{index}.json")
+        settings.window_state = {
+            WORKSPACE_STATE_KEY: {
+                "projects": {
+                    project_uuid: {
+                        "schema_version": 1,
+                        "sets": {"original": {"viewer_zoom": zoom}},
+                    }
+                }
+            }
+        }
+        settings.save()
+        workspace = ProductionWorkspace(store=store, settings=settings)
+        prefs = workspace.viewer_preferences()
+        assert prefs["viewer_fit"] is expected_fit
+        assert prefs["viewer_zoom"] == zoom
+        workspace.close()
+
+
+def test_candidate_approve_request_ignores_invalid_and_already_approved_targets(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("A"),))
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    approve_asset(store, "A", 1)
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    assert workspace.selected_attempt_number == 1
+    approved = QSignalSpy(workspace.approve_requested)
+
+    workspace._on_candidate_approve_requested(1)
+    assert approved.count() == 0
+    workspace._on_candidate_approve_requested(99)
+    assert approved.count() == 0
+    assert workspace.selected_attempt_number == 1
+
+    workspace._on_candidate_approve_requested(2)
+    assert approved.count() == 1
+    assert tuple(approved.at(0)) == (2,)
+    assert workspace.selected_attempt_number == 2
+    workspace.close()

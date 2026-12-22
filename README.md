@@ -60,15 +60,22 @@ launcher lands on a recent-projects screen with **New**, **Open**, and
   restored on relaunch. If the last project is locked or unavailable, the
   launcher falls back to the landing screen with a readable error.
 
-The shell embeds the four real workspaces behind a persistent top bar showing
-the active set selector, approved/total progress, the chosen model (or “No
-model chosen”), generation activity, session cost, and known project cost:
+The shell embeds the four real workspaces behind a compact two-row header:
+the title, project, theme selector, and Settings live on the first row, while
+workspace navigation and a persistent top bar share the second row. The top bar
+shows the active set selector, approved/total progress, the chosen model (or
+“No model chosen”), generation activity, session cost, and known project cost:
 
-- **Production** — searchable/filterable asset browser, viewer with filmstrip,
-  alpha backgrounds and zoom, comparison, asset details, autosaved per-set
-  working prompt, model picker, preflight/generation confirmation, approval,
-  approval revocation with confirmation, queued-generation cancellation, and
-  missing-reference group copy with preview/plan hash confirmation.
+- **Production** — searchable/filterable asset browser, dominant preview canvas
+  with alpha backgrounds and zoom, comparison, and a candidate strip under the
+  preview listing every attempt with the approved candidate marked Approved.
+  Click a candidate to preview it large; right-click → Set as approved opens
+  the approval summary; metadata is collapsed behind the Details button, and
+  the details action footer stays pinned. Includes autosaved per-set working
+  prompt, model picker, preflight/generation confirmation, approval, approval
+  revocation with confirmation, queued-generation cancellation, and
+  missing-reference group copy with preview/plan hash confirmation. The
+  selected candidate persists with the selected asset for each set.
 - **Review** — reviewer queue, attempt selection, second-review assignment,
   attributed approval and revocation, and committed review history.
 - **Inventory** — structured and raw inventory editing, line-level validation
@@ -230,9 +237,13 @@ notes and known optional PyInstaller warnings.
 
 ## Review and workspace overview
 
-- **Production** stores the open project, active set, selected asset/attempt,
-  filters, pane sizes, viewer background/zoom/comparison preferences, theme,
-  and window geometry with debounced writes flushed on focus loss/close.
+- **Production** stores the open project, active set, selected asset and
+  candidate attempt, filters, pane sizes, viewer background/zoom/comparison
+  preferences, theme, and window geometry with debounced writes flushed on
+  focus loss/close. A candidate strip under the preview lists every attempt
+  with the approved candidate marked Approved; click a candidate to preview it
+  large, right-click → Set as approved (with approval summary), metadata is
+  collapsed behind Details, and the details action footer stays pinned.
   Attempt images, prompts, and metadata are immutable after completion;
   approval uses only an attempt's first image and exports it losslessly
   (PNG/WebP pixel equality). Revocation requires confirmation naming the asset

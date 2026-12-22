@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from assetgen.domain.models import Alpha, ImageFormat
+from assetgen.domain.models import Alpha, GroupDefinition, ImageFormat
 from assetgen.project.working import WorkingRepository
 from assetgen.sets import SetService
 from assetgen.ui.controllers import MutationGate
@@ -13,7 +13,7 @@ from assetgen.ui.production.viewmodels import attempt_display
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QFocusEvent, QPixmap, QTextCursor
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QLabel, QPushButton, QSizePolicy
 
 
 def test_details_pane_displays_requirements_and_acceptance(
@@ -51,6 +51,12 @@ def test_details_pane_displays_requirements_and_acceptance(
     assert details.asset_id_label.text() == "REF-PC"
     assert details.title_label.text() == "Protagonist identity reference sheet"
     assert "Pending" in details.status_label.text()
+    assert (
+        details.scroll_area.horizontalScrollBarPolicy()
+        == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
+    assert details.requirement_key_labels["Target size"].text() == "Target size"
+    assert details.requirement_labels["Target size"].text() == "1200x1600"
     joined = "\n".join(label.text() for label in details.requirement_labels.values())
     assert "1200x1600" in joined
     assert "2048x2048" in joined
@@ -87,6 +93,161 @@ def test_details_pane_displays_requirements_and_acceptance(
     assert rows["Mood"] == "Not specified"
     assert rows["Preferred source size"] == "Not set"
     assert "Generate: no" in joined or "no" in rows.get("Generate", "").lower()
+
+
+def test_details_pinned_actions_and_selected_candidate_status(
+    qapp, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A"),))
+    attempt2 = add_attempt(store, "A", number=2)
+    details = AssetDetailsPane()
+    details.resize(380, 620)
+    details.show()
+    details.set_asset(store, "original", "A")
+    qapp.processEvents()
+
+    assert details.actions_bar.isVisible()
+    assert details.revoke_button.property("danger") is True
+    assert (
+        details.status_label.sizePolicy().horizontalPolicy()
+        == QSizePolicy.Policy.Maximum
+    )
+    assert (
+        details.attempt_status_label.sizePolicy().horizontalPolicy()
+        == QSizePolicy.Policy.Maximum
+    )
+    for button in (
+        details.generate_button,
+        details.approve_button,
+        details.compare_button,
+        details.revoke_button,
+    ):
+        assert details.actions_bar.isAncestorOf(button)
+    assert details.generate_button.parentWidget() is details.actions_bar
+    scrollbar = details.scroll_area.verticalScrollBar()
+    scrollbar.setValue(scrollbar.maximum())
+    qapp.processEvents()
+    assert details.actions_bar.isVisible()
+
+    display = attempt_display(store, attempt2)
+    details.set_attempt(display, approved=True)
+    qapp.processEvents()
+    assert details.attempt_status_label.text() == "Approved candidate"
+    assert details.attempt_status_label.property("badge") == "approved"
+    assert details.attempt_status_label.isVisible()
+    assert details.attempt_value_labels["Attempt"].text() == "2"
+
+    details.set_attempt(display, approved=False)
+    qapp.processEvents()
+    assert details.attempt_status_label.text() == "Not approved"
+    assert details.attempt_status_label.property("badge") == "pending"
+    assert details.attempt_status_label.isVisible()
+
+    details.set_attempt(None)
+    qapp.processEvents()
+    assert details.attempt_status_label.isHidden()
+    details.close()
+
+
+def test_details_content_fits_declared_minimum_width_without_horizontal_overflow(
+    qapp, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A", prompt="Inventory prompt for A"),))
+    attempt = add_attempt(store, "A", number=1)
+    details = AssetDetailsPane()
+    details.resize(340, 620)
+    details.show()
+    details.set_asset(store, "original", "A")
+    details.set_attempt(attempt_display(store, attempt), approved=True)
+    qapp.processEvents()
+
+    viewport_width = details.scroll_area.viewport().width()
+    content = details.scroll_area.widget()
+    assert content.minimumSizeHint().width() <= viewport_width
+    assert content.width() <= viewport_width
+    assert details.scroll_area.horizontalScrollBar().maximum() == 0
+    details.close()
+
+
+def test_missing_reference_group_copy_fits_narrow_details_width(
+    qapp, make_store, add_attempt, approve_asset, groups, asset_factory
+):
+    long_group = "character/very-long-group-id-that-would-overflow-a-details-pane"
+    long_set = "Backup With A Very Long Set Name For Overflow"
+    group_defs = groups + (
+        GroupDefinition(
+            id=long_group,
+            display_name="Long group",
+            aliases=(),
+            description="Long group used to test narrow details rows.",
+        ),
+    )
+    assets = (
+        asset_factory("BG01", order=10, kind="background", groups=(long_group,)),
+        asset_factory("BG02", order=20, kind="background", groups=(long_group,)),
+        asset_factory(
+            "TARGET",
+            order=30,
+            kind="sprite",
+            references=("BG01", "BG02"),
+        ),
+    )
+    store = make_store(assets, groups_=group_defs)
+    add_attempt(store, "BG01", number=1)
+    approve_asset(store, "BG01", 1)
+    backup = SetService(store).create_empty(long_set)
+    assert len(backup.set_id) > 20
+    add_attempt(store, "BG02", number=1, set_id=backup.set_id)
+    approve_asset(store, "BG02", 1, set_id=backup.set_id)
+
+    for width in (400, 340):
+        details = AssetDetailsPane()
+        details.resize(width, 700)
+        details.show()
+        details.set_asset(store, "original", "TARGET")
+        qapp.processEvents()
+        viewport_width = details.scroll_area.viewport().width()
+        content = details.scroll_area.widget()
+        assert content.minimumSizeHint().width() <= viewport_width
+        assert content.width() <= viewport_width
+        assert details.scroll_area.horizontalScrollBar().maximum() == 0
+        copy_buttons = details.reference_widgets["BG02"]["group_copy_buttons"]
+        assert len(copy_buttons) == 1
+        assert "copy" in copy_buttons[0].text().lower()
+        assert long_group in copy_buttons[0].text()
+        assert backup.set_id in copy_buttons[0].text()
+        assert copy_buttons[0].width() <= viewport_width
+        details.close()
+
+
+def test_workspace_details_attempt_status_badge_tracks_approved_candidate(
+    qapp, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("A", title="Alpha"),))
+    add_attempt(store, "A", number=1)
+    add_attempt(store, "A", number=2)
+    approve_asset(store, "A", 2)
+    workspace = ProductionWorkspace(store=store)
+    workspace.resize(1200, 760)
+    workspace.show()
+    qapp.processEvents()
+
+    workspace.select_asset("A")
+    qapp.processEvents()
+    assert workspace.details.attempt_status_label.text() == "Approved candidate"
+    assert workspace.details.attempt_status_label.property("badge") == "approved"
+    assert workspace.details.attempt_status_label.isVisible()
+
+    workspace.select_attempt(1)
+    qapp.processEvents()
+    assert workspace.details.attempt_status_label.text() == "Not approved"
+    assert workspace.details.attempt_status_label.property("badge") == "pending"
+    assert workspace.details.attempt_status_label.isVisible()
+
+    workspace.select_attempt(2)
+    qapp.processEvents()
+    assert workspace.details.attempt_status_label.text() == "Approved candidate"
+    workspace.close()
 
 
 def test_references_show_state_thumbnails_and_missing_reference_actions(
@@ -358,7 +519,11 @@ def test_historical_attempt_prompt_and_details_are_read_only(
     workspace = ProductionWorkspace(store=store)
     workspace.select_asset("BG01")
     details = workspace.details
-    assert details.attempt_section.isHidden()
+    # The latest attempt is selected by default, so its details are shown.
+    assert not details.attempt_section.isHidden()
+    assert details.attempt_value_labels["Attempt"].text() == "3"
+    assert dict(details.attempt_rows()).get("Attempt") == "3"
+    assert details.attempt_prompt_view.toPlainText() == "prompt not recorded"
 
     workspace.select_attempt(1)
     assert not details.attempt_section.isHidden()

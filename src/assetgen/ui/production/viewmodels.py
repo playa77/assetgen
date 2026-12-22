@@ -494,6 +494,80 @@ def attempt_display(store: ProjectStore, attempt: AttemptRecord) -> AttemptDispl
     )
 
 
+@dataclass(frozen=True, slots=True)
+class CandidateItemData:
+    """Presentation data for one candidate attempt in the candidate strip."""
+
+    attempt_number: int
+    asset_id: str
+    image_path: Path | None
+    model: str
+    timestamp: str
+    width: int
+    height: int
+    cost_text: str
+    is_approved: bool
+    is_latest: bool
+    warnings: tuple[str, ...] = ()
+
+    @property
+    def label(self) -> str:
+        return f"Attempt {self.attempt_number}"
+
+    @property
+    def dimensions(self) -> str:
+        return f"{self.width}x{self.height}"
+
+
+def build_candidate_items(
+    store: ProjectStore,
+    set_id: str,
+    asset_id: str,
+    attempts: Sequence[AttemptRecord],
+    *,
+    approved_attempt_number: int | None = None,
+) -> tuple[CandidateItemData, ...]:
+    """Read recorded attempts into candidate strip presentation rows."""
+
+    attempt_list = tuple(attempts)
+    last_index = len(attempt_list) - 1
+    items: list[CandidateItemData] = []
+    for index, attempt in enumerate(attempt_list):
+        image_path: Path | None = None
+        try:
+            attempt_dir = store.paths.attempt_dir(
+                set_id, asset_id, attempt.attempt_number
+            )
+            primary_path = safe_join(attempt_dir, attempt.primary_image.filename)
+            if primary_path.is_file():
+                image_path = primary_path
+        except (IntegrityError, ValidationFailed, OSError):
+            image_path = None
+        primary = attempt.primary_image
+        cost_text = (
+            "unknown"
+            if attempt.cost_usd is None
+            else f"${format(attempt.cost_usd, 'f')}"
+        )
+        warnings = tuple(str(w) for w in getattr(attempt, "warnings", ()) or ())
+        items.append(
+            CandidateItemData(
+                attempt_number=attempt.attempt_number,
+                asset_id=asset_id,
+                image_path=image_path,
+                model=attempt.model,
+                timestamp=attempt.completed_at,
+                width=primary.width,
+                height=primary.height,
+                cost_text=cost_text,
+                is_approved=attempt.attempt_number == approved_attempt_number,
+                is_latest=index == last_index,
+                warnings=warnings,
+            )
+        )
+    return tuple(items)
+
+
 class AssetListModel(QAbstractListModel):
     """List model exposing asset browser rows with named presentation roles."""
 
@@ -869,6 +943,7 @@ __all__ = [
     "AssetItemData",
     "AssetListModel",
     "AttemptDisplay",
+    "CandidateItemData",
     "GENERATION_DESC_SORT",
     "GENERATION_SORT",
     "GroupCopyOption",
@@ -879,6 +954,7 @@ __all__ = [
     "STATUS_APPROVED",
     "STATUS_PENDING",
     "build_asset_items",
+    "build_candidate_items",
     "build_reference_entries",
     "attempt_display",
     "next_suggested_asset_id",

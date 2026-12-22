@@ -103,6 +103,24 @@ QPushButton {
     border: 1px solid $border;
     border-radius: 4px;
     padding: 6px 12px;
+    min-height: 24px;
+}
+QPushButton:focus {
+    border: 1px solid $focus;
+}
+QPushButton[danger="true"] {
+    background-color: $surface_alt;
+    color: $danger;
+    border: 1px solid $danger;
+}
+QPushButton[danger="true"]:hover {
+    background-color: $danger;
+    color: $on_danger;
+}
+QPushButton[danger="true"]:disabled {
+    background-color: $surface_alt;
+    color: $text_muted;
+    border-color: $border;
 }
 QPushButton:hover {
     background-color: $selection;
@@ -183,6 +201,94 @@ QLabel#readOnlyBanner {
 QStatusBar {
     background-color: $surface_alt;
     color: $text;
+}
+QToolBar {
+    background-color: $surface_alt;
+    color: $text;
+    border: none;
+    border-bottom: 1px solid $border;
+    spacing: 4px;
+    padding: 2px 4px;
+}
+QToolBar::separator {
+    background-color: $border;
+    width: 1px;
+    margin: 4px 4px;
+}
+QToolButton {
+    background-color: transparent;
+    color: $text;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+QToolButton:hover {
+    background-color: $selection;
+    color: $on_selection;
+}
+QToolButton:pressed {
+    background-color: $accent;
+    color: $on_accent;
+}
+QToolButton:disabled {
+    background-color: transparent;
+    color: $text_muted;
+}
+QToolButton:focus {
+    border: 1px solid $focus;
+}
+QLabel[badge="approved"] {
+    background-color: $accent;
+    color: $on_accent;
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-weight: 600;
+}
+QLabel[badge="pending"] {
+    background-color: $surface_alt;
+    color: $text;
+    border: 1px solid $border;
+    border-radius: 9px;
+    padding: 2px 8px;
+    font-weight: 600;
+}
+QLabel[muted="true"], QLabel#viewerSummaryLabel,
+QLabel#candidateHintLabel, QLabel#candidateCountLabel {
+    color: $text_muted;
+}
+QWidget#detailsActionBar {
+    background-color: $surface;
+    border-top: 1px solid $border;
+}
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {
+    border: 2px solid $focus;
+}
+QMenu {
+    background-color: $surface_raised;
+    color: $text;
+    border: 1px solid $border;
+}
+QMenu::item {
+    padding: 4px 16px;
+}
+QMenu::item:selected {
+    background-color: $selection;
+    color: $on_selection;
+}
+QMenu::item:disabled {
+    color: $text_muted;
+}
+QPushButton#viewerFitButton, QPushButton#viewerActualSizeButton,
+QPushButton#viewerZoomInButton, QPushButton#viewerZoomOutButton,
+QPushButton#viewerFullscreenButton, QPushButton#viewerOpenExternallyButton,
+QPushButton#viewerDetailsButton, QPushButton#viewerPreviousImageButton,
+QPushButton#viewerNextImageButton {
+    padding: 0px 8px;
+    min-height: 26px;
+}
+QComboBox#viewerBackgroundSelector {
+    padding: 0px 6px;
+    min-height: 26px;
 }
 """
 )
@@ -302,7 +408,9 @@ class ThemeManager:
         resolved = cls.resolve_mode(validated)
         tokens = dict(PALETTES[resolved])
         app.setPalette(cls.palette(resolved))
-        app.setStyleSheet(_STYLESHEET.substitute(tokens))
+        stylesheet = _STYLESHEET.substitute(tokens)
+        if isinstance(app, QApplication) and app.styleSheet() != stylesheet:
+            app.setStyleSheet(stylesheet)
         app.setProperty("assetgen_theme_mode", validated)
         app.setProperty("assetgen_theme_resolved", resolved)
         cls._mode = validated
