@@ -10,16 +10,16 @@ modules inside scenario functions) touch PySide6.
 
 | Package | Responsibility |
 | --- | --- |
-| `assetgen.domain` | Assets, groups, sets, attempts, approvals, review assignments, events, diagnostics, errors. |
+| `assetgen.domain` | Assets, groups, sets, attempts, approvals, review assignments, events, diagnostics, errors; provider/endpoint constants and validation (`provider_config.py`). |
 | `assetgen.formats` | Canonical inventory parser/writer and strict JSON helpers. |
 | `assetgen.project` | `ProjectStore` with exclusive lock, atomic writes, immutable attempts, recovery/quarantine, events JSONL, per-set working prompts, settings, secrets, templates. |
-| `assetgen.generation` | Model capabilities/catalog, capability-aware preflight, reference loading, confirmed sequential generation, immutable attempt recording. |
+| `assetgen.generation` | Model capabilities/catalog, capability-aware preflight, reference loading, confirmed sequential generation, immutable attempt recording, provider construction from settings (`provider_factory.py`). |
 | `assetgen.approval` | Primary-image approval/reapproval/revocation, second review, export transaction, attributable events. |
 | `assetgen.export` / `assetgen.media` | Lossless PNG/WebP conversion with pixel verification, media sniffing, image inspection, validators, figure measurement. |
 | `assetgen.importers.exitwound` | Read-only AST rules capture, Document 4 parsing, current/legacy state conversion, plan/execute import. |
 | `assetgen.integrations` | Generic folder/zip export, target links, transactional target writes/rollback, Exit Wound synchronizer. |
 | `assetgen.sets` | Empty-set creation, switch/delete, group copy/redo previews/confirmations, isolation. |
-| `assetgen.ui` | Main shell, theme, launcher, job controller/workers, Production/Review/Inventory/Project workspaces. |
+| `assetgen.ui` | Main shell, theme, launcher, job controller/workers, `SettingsDialog`, Production/Review/Inventory/Project workspaces. |
 | `assetgen.acceptance` | Local recording provider and nine-scenario acceptance harness/report. |
 | `assetgen.cli` | `validate`, GUI launch, isolated `--smoke-test`, `--acceptance-report`. |
 
@@ -237,6 +237,16 @@ replaces all four workspace pages with freshly constructed `ProductionWorkspace`
 to the same `ProjectStore` and gate. `ProductionController` is built with a lazy
 provider factory (OpenRouter credentials are resolved only when a catalog or
 generation actually needs the provider; no startup network/key call).
+
+Application settings include `provider` (default `openrouter`) and `base_url`
+(default `None`, which resolves to `https://openrouter.ai/api/v1`); settings
+files written before these fields existed load with those defaults, and unknown
+settings fields are preserved on save. `SettingsDialog` (opened from the header
+**Settings…** button or Ctrl+, and available with or without a project) edits
+provider, base URL, default model, API key, theme, and external viewer and
+applies validated changes atomically. `generation.provider_factory.build_provider`
+constructs the configured provider from settings and credentials when a catalog
+or generation needs it.
 
 The launcher also owns the New-project chooser (blank, template, or validated
 LLM-text preview) and the no-project Exit Wound import wizard. Cross-workspace

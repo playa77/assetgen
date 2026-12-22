@@ -83,6 +83,21 @@ model chosen”), generation activity, session cost, and known project cost:
   internal exports folder. Imported Exit Wound projects automatically use the
   Exit Wound synchronizer with register and figure-measurement preview details.
 
+The header **Settings…** button (or Ctrl+,) opens a non-modal Settings window
+that is available with or without a project open. It edits the image provider
+(OpenRouter), the endpoint base URL (blank uses the default
+`https://openrouter.ai/api/v1`), the default model ID, the API key (a hidden
+field with an optional “Remember in system keyring” checkbox;
+`OPENROUTER_API_KEY` takes precedence over the keyring, which takes precedence
+over a session-only key), the theme, and the external viewer command. Saving
+applies changes live, preserves unknown settings fields in the settings JSON,
+and never writes the API key to settings JSON.
+
+In Production, **Choose model…** loads the live model catalog in a background
+job and shows a visible loading status while it fetches. A missing API key or a
+provider/catalog failure is shown in the Production error area instead of
+failing silently.
+
 The bundled theme uses neutral stone/charcoal surfaces with muted sage accents
 in both light and dark modes. Approved imagery remains the visual focus. There
 is no built-in model default: the operator chooses a model for every
@@ -93,8 +108,8 @@ synchronize.
 
 Project metadata never contains an API key. OpenRouter credentials come from
 the environment, an optional operating-system keyring, or a hidden per-session
-field on the Project page; application settings live outside projects in the
-platform config directory.
+field in Settings; application settings live outside projects in the platform
+config directory.
 
 ## Command-line interface
 
