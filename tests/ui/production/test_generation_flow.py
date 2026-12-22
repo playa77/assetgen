@@ -150,6 +150,20 @@ class FailingCatalogProvider(FakeProvider):
         raise ProviderTransportError("catalog boom")
 
 
+class FailOnceCatalogProvider(FakeProvider):
+    def __init__(self):
+        super().__init__()
+        self._failed = False
+
+    def list_models(self):
+        if not self._failed:
+            self._failed = True
+            with self._lock:
+                self.list_calls += 1
+            raise ProviderTransportError("catalog boom")
+        return super().list_models()
+
+
 class BlockingCatalogProvider(FakeProvider):
     def __init__(self):
         super().__init__()
@@ -1050,6 +1064,28 @@ def test_open_model_picker_surfaces_provider_error_instead_of_silent_failure(
     assert "catalog boom" in controller.last_error
     assert not controller.error_label.isHidden()
     assert "unavailable" in controller.status_text.lower()
+
+
+def test_successful_model_pick_clears_previous_catalog_error(
+    qapp, make_store, asset_factory
+):
+    store = make_store((asset_factory("A"),))
+    provider = FailOnceCatalogProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = make_controller(store, provider, workspace=workspace)
+    assert controller.open_model_picker("A") is None
+    assert controller.last_error is not None
+    assert not controller.error_label.isHidden()
+
+    driver = ModalDriver(qapp)
+    driver.on(ModelPicker, choose_model("test/good"))
+    chosen = driver.run(lambda: controller.open_model_picker("A"))
+    assert chosen is not None
+    assert chosen.id == "test/good"
+    assert controller.last_error is None
+    assert controller.error_label.isHidden()
+    assert controller.error_label.text() == ""
 
 
 def test_choose_model_action_surfaces_missing_api_key_error(qapp, tmp_path):

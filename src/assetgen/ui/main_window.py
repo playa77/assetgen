@@ -1007,7 +1007,13 @@ class MainWindow(QMainWindow):
             self.theme_changed.emit(mode)
         workspace = self.project_workspace
         if workspace is not None:
-            workspace.viewer_edit.setText(settings.viewer or "")
+            viewer = settings.viewer
+            workspace.viewer_edit.setText(viewer or "")
+            workspace.viewer_status_label.setText(
+                f"External viewer: {viewer}"
+                if viewer
+                else "External viewer: system default"
+            )
         controller = self.production_controller
         if controller is not None:
             controller.apply_default_model(settings.model_id)

@@ -39,7 +39,13 @@ def normalize_base_url(value: object, *, field_name: str = "base_url") -> str:
         or any(ord(char) < 32 or ord(char) == 127 for char in value)
     ):
         raise ValidationFailed(f"{field_name} must be a non-empty HTTP(S) URL")
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+    except ValueError as exc:
+        raise ValidationFailed(
+            f"{field_name} must be an HTTP(S) URL without query, "
+            "fragment, or credentials"
+        ) from exc
     if (
         parsed.scheme not in ("http", "https")
         or not parsed.netloc

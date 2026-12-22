@@ -37,6 +37,7 @@ def test_normalize_base_url_normalizes_and_rejects_malformed_urls():
         "http://example.invalid/api/v1#frag",
         "https://user:pw@example.invalid/api/v1",
         "https://example.invalid/api v1",
+        "http://[bad",
         42,
         None,
     ):

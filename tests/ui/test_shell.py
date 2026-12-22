@@ -491,6 +491,10 @@ def test_settings_dialog_save_applies_theme_model_viewer_and_invalidates_provide
         assert window.model_label.text() == "Model: new/default"
         assert controller.chosen_model_id == "new/default"
         assert window.project_workspace.viewer_edit.text() == "feh --fullscreen"
+        assert (
+            window.project_workspace.viewer_status_label.text()
+            == "External viewer: feh --fullscreen"
+        )
         assert controller._provider is None
         assert controller._catalog is None
         assert controller._generation_service is None

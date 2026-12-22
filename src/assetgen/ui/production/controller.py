@@ -662,6 +662,7 @@ class ProductionController(QObject):
                 self.settings.save()
             except Exception:
                 pass
+        self._clear_error()
         self.model_changed.emit(model.id)
         self._set_status(f"Model selected: {model.id}")
         return model

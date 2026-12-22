@@ -145,6 +145,20 @@ def test_settings_dialog_malformed_url_shows_inline_error(qapp, tmp_path):
     assert applied == []
 
 
+def test_settings_dialog_load_values_clears_previous_error(qapp, tmp_path):
+    path = tmp_path / "settings.json"
+    settings = AppSettings.load(path)
+    settings.save()
+    dialog = SettingsDialog(settings, CredentialService(env={}, keyring_backend=None))
+    dialog.base_url_edit.setText("ftp://bad")
+    assert dialog.save_settings() is False
+    assert not dialog.error_label.isHidden()
+    assert dialog.error_label.text()
+    dialog.load_values()
+    assert dialog.error_label.isHidden()
+    assert dialog.error_label.text() == ""
+
+
 def test_settings_dialog_api_key_save_clear_and_precedence(qapp, tmp_path):
     path = tmp_path / "settings.json"
     settings = AppSettings.load(path)

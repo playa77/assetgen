@@ -263,6 +263,7 @@ class SettingsDialog(QDialog):
         self._loaded_base_url = self.settings.base_url
         self._clear_dirty()
         self.refresh_api_key_status()
+        self._hide_error()
 
     def save_settings(self) -> bool:
         provider_data = self.provider_combo.currentData()

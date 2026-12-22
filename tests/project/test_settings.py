@@ -81,6 +81,10 @@ def test_provider_and_base_url_defaults_migration_and_validation(tmp_path: Path)
     with pytest.raises(IntegrityError):
         AppSettings.load(path)
 
+    path.write_text(dumps_json({"base_url": "http://[bad"}), encoding="utf-8")
+    with pytest.raises(IntegrityError):
+        AppSettings.load(path)
+
     blank_path = tmp_path / "blank.json"
     blank_path.write_text(dumps_json({"base_url": "   "}), encoding="utf-8")
     assert AppSettings.load(blank_path).base_url is None
