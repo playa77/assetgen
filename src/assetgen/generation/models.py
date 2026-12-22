@@ -295,6 +295,10 @@ class ModelCatalog:
         self._provider = provider
         self._models: tuple[ModelInfo, ...] | None = None
 
+    @property
+    def is_loaded(self) -> bool:
+        return self._models is not None
+
     def models(self, refresh: bool = False) -> tuple[ModelInfo, ...]:
         if not isinstance(refresh, bool):
             raise ValidationFailed("refresh must be a boolean")

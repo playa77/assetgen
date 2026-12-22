@@ -721,13 +721,16 @@ def test_model_catalog_fetches_once_per_instance_unless_refreshed():
     provider = FakeProvider((with_caps, without_caps))
     catalog = ModelCatalog(provider)
 
+    assert catalog.is_loaded is False
     assert catalog.models() == (with_caps, without_caps)
+    assert catalog.is_loaded is True
     assert catalog.models() == (with_caps, without_caps)
     assert provider.calls == 1
     assert catalog.require("test/model") is with_caps
     assert provider.calls == 1
 
     assert catalog.models(refresh=True) == (with_caps, without_caps)
+    assert catalog.is_loaded is True
     assert provider.calls == 2
 
 
