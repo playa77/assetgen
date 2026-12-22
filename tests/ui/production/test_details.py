@@ -140,6 +140,26 @@ def test_details_pinned_actions_and_selected_candidate_status(
     details.close()
 
 
+def test_details_content_fits_declared_minimum_width_without_horizontal_overflow(
+    qapp, make_store, asset_factory, add_attempt
+):
+    store = make_store((asset_factory("A", prompt="Inventory prompt for A"),))
+    attempt = add_attempt(store, "A", number=1)
+    details = AssetDetailsPane()
+    details.resize(340, 620)
+    details.show()
+    details.set_asset(store, "original", "A")
+    details.set_attempt(attempt_display(store, attempt), approved=True)
+    qapp.processEvents()
+
+    viewport_width = details.scroll_area.viewport().width()
+    content = details.scroll_area.widget()
+    assert content.minimumSizeHint().width() <= viewport_width
+    assert content.width() <= viewport_width
+    assert details.scroll_area.horizontalScrollBar().maximum() == 0
+    details.close()
+
+
 def test_workspace_details_attempt_status_badge_tracks_approved_candidate(
     qapp, make_store, asset_factory, add_attempt, approve_asset
 ):
