@@ -240,7 +240,11 @@ class JobController(QObject):
                 return
             if gate is not None and getattr(gate, "read_only", False):
                 return
-            control.setEnabled(True if original_state is None else original_state)
+            try:
+                control.setEnabled(True if original_state is None else original_state)
+            except RuntimeError:
+                # The control may have been deleted with its disposed owner.
+                return
 
         def remove_restorer() -> None:
             job_id = job_ref[0] if job_ref else None

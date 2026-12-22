@@ -7,16 +7,13 @@ from decimal import Decimal
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QButtonGroup,
-    QCheckBox,
     QComboBox,
     QDialog,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QPushButton,
     QStackedWidget,
@@ -36,6 +33,7 @@ from assetgen.ui.production.workspace import ProductionWorkspace
 from assetgen.ui.project.statistics import collect_statistics, format_usd
 from assetgen.ui.project.workspace import ProjectWorkspace
 from assetgen.ui.review.workspace import ReviewWorkspace
+from assetgen.ui.settings_dialog import SettingsDialog
 from assetgen.ui.theme import ThemeManager
 from assetgen.ui.workers import JobController, JobId
 
@@ -153,8 +151,23 @@ class MainWindow(QMainWindow):
         self.inventory_workspace: InventoryWorkspace | None = None
         self.project_workspace: ProjectWorkspace | None = None
         self.production_controller: ProductionController | None = None
+        self.settings_dialog: SettingsDialog | None = None
 
         self._build_ui()
+        if self.settings is not None:
+            dialog = SettingsDialog(
+                self.settings,
+                self.credentials,
+                self.settings_controller,
+                parent=self,
+            )
+            dialog.hide()
+            dialog.settings_applied.connect(self._on_settings_applied)
+            dialog.provider_settings_changed.connect(
+                self._on_provider_settings_changed
+            )
+            dialog.credentials_changed.connect(self._on_provider_settings_changed)
+            self.settings_dialog = dialog
         self._restore_theme()
         self._restore_window_state()
         self._restoring = False
@@ -169,16 +182,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _default_provider_factory(self) -> Any:
-        key = self.credentials.get_openrouter_key()
-        if not key:
-            raise AssetGenError(
-                "No OpenRouter API key configured. Set OPENROUTER_API_KEY, "
-                "remember one in the OS keyring, or enter it in the Project page."
-            )
-        from assetgen.generation.http import UrllibTransport
-        from assetgen.generation.openrouter import OpenRouterProvider
+        from assetgen.generation.provider_factory import build_provider
 
-        return OpenRouterProvider(key, UrllibTransport())
+        return build_provider(self.settings, self.credentials)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -216,8 +222,24 @@ class MainWindow(QMainWindow):
         self.theme_selector.addItem("Dark", "dark")
         self.theme_selector.setAccessibleName("Theme")
         self.theme_selector.setToolTip("Switch between system, light, and dark themes")
+        self.open_settings_button = QPushButton("Settings…")
+        self.open_settings_button.setObjectName("openSettingsButton")
+        self.open_settings_button.setAccessibleName("Settings")
+        self.open_settings_button.setToolTip(
+            "Open application settings for provider, endpoint, model, theme, "
+            "and external viewer"
+        )
+        self.open_settings_button.clicked.connect(
+            lambda _checked=False: self.open_settings_dialog()
+        )
+        self.open_settings_shortcut = QShortcut(QKeySequence("Ctrl+,"), self)
+        self.open_settings_shortcut.setContext(
+            Qt.ShortcutContext.ApplicationShortcut
+        )
+        self.open_settings_shortcut.activated.connect(self.open_settings_dialog)
         header.addWidget(QLabel("Theme:"))
         header.addWidget(self.theme_selector)
+        header.addWidget(self.open_settings_button)
         layout.addLayout(header)
 
         self.top_bar = QWidget(self)
@@ -322,59 +344,7 @@ class MainWindow(QMainWindow):
         host_layout.setSpacing(0)
         layout.addWidget(host, 1)
         self._workspace_hosts[name] = host
-        if name == "Project":
-            layout.addWidget(self._build_api_key_group())
         return page
-
-    def _build_api_key_group(self) -> QGroupBox:
-        group = QGroupBox("OpenRouter API key")
-        group.setObjectName("apiKeyGroup")
-        layout = QVBoxLayout(group)
-
-        info = QLabel(
-            "OPENROUTER_API_KEY takes precedence when set, then an OS keyring "
-            "entry if remembered, then this hidden session field. The key is "
-            "never written into project files or the ordinary settings JSON."
-        )
-        info.setWordWrap(True)
-        info.setObjectName("apiKeyInfoLabel")
-        layout.addWidget(info)
-
-        self.api_key_edit = QLineEdit()
-        self.api_key_edit.setObjectName("apiKeyEdit")
-        self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api_key_edit.setPlaceholderText("OpenRouter API key")
-        self.api_key_edit.setAccessibleName("OpenRouter API key")
-        self.api_key_edit.setAccessibleDescription(
-            "Hidden password field for the OpenRouter API key"
-        )
-        self.api_key_field = self.api_key_edit
-        self.api_key_edit.returnPressed.connect(self.save_api_key)
-        layout.addWidget(self.api_key_edit)
-
-        self.api_key_remember = QCheckBox("Remember in system keyring")
-        self.api_key_remember.setObjectName("apiKeyRemember")
-        self.api_key_remember.setChecked(False)
-        layout.addWidget(self.api_key_remember)
-
-        button_row = QHBoxLayout()
-        self.api_key_save_button = QPushButton("Save key")
-        self.api_key_save_button.setObjectName("apiKeySaveButton")
-        self.api_key_save_button.setProperty("primary", True)
-        self.api_key_save_button.clicked.connect(self.save_api_key)
-        self.api_key_clear_button = QPushButton("Clear key")
-        self.api_key_clear_button.setObjectName("apiKeyClearButton")
-        self.api_key_clear_button.clicked.connect(self.clear_api_key)
-        button_row.addWidget(self.api_key_save_button)
-        button_row.addWidget(self.api_key_clear_button)
-        button_row.addStretch(1)
-        layout.addLayout(button_row)
-
-        self.api_key_status_label = QLabel("No OpenRouter API key configured.")
-        self.api_key_status_label.setObjectName("apiKeyStatusLabel")
-        self.api_key_status_label.setWordWrap(True)
-        layout.addWidget(self.api_key_status_label)
-        return group
 
     # ------------------------------------------------------------------
     # Workspace installation and wiring
@@ -456,6 +426,11 @@ class MainWindow(QMainWindow):
         project.sets_changed.connect(self._on_project_sets_changed)
         project.import_completed.connect(self._on_project_imported)
         project.sync_completed.connect(lambda _report: self._update_top_bar())
+        dialog = self.settings_dialog
+        if dialog is not None:
+            project.viewer_preference_changed.connect(
+                lambda value, dialog=dialog: dialog.sync_viewer(value or None)
+            )
         review.approval_revoked.connect(self._on_review_approval_revoked)
         review.review_completed.connect(self._on_review_completed)
         production.set_changed.connect(self._on_production_set_changed)
@@ -472,7 +447,7 @@ class MainWindow(QMainWindow):
             )
             self.production_controller = controller
             controller.status_changed.connect(lambda _text: self._update_top_bar())
-            controller.model_changed.connect(lambda _id: self._update_top_bar())
+            controller.model_changed.connect(self._on_model_changed)
             controller.generation_started.connect(self._on_generation_started)
             controller.generation_finished.connect(self._on_generation_finished)
             controller.generation_failed.connect(self._on_generation_failed)
@@ -918,6 +893,8 @@ class MainWindow(QMainWindow):
             self.theme_selector.blockSignals(True)
             self.theme_selector.setCurrentIndex(index)
             self.theme_selector.blockSignals(False)
+        if self.settings_dialog is not None:
+            self.settings_dialog.sync_theme(validated)
         self.theme_changed.emit(validated)
 
     def _restore_window_state(self) -> None:
@@ -997,41 +974,90 @@ class MainWindow(QMainWindow):
             self.save_window_state()
 
     # ------------------------------------------------------------------
+    # Settings dialog
+    # ------------------------------------------------------------------
+
+    def open_settings_dialog(self) -> SettingsDialog | None:
+        dialog = self.settings_dialog
+        if dialog is None:
+            return None
+        dialog.load_values()
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+        return dialog
+
+    def _on_settings_applied(self) -> None:
+        settings = self.settings
+        if settings is None:
+            return
+        previous_theme = ThemeManager.current_mode()
+        previous_selector = self.theme_selector.currentData()
+        try:
+            mode = ThemeManager.validate_mode(settings.theme)
+        except ValueError:
+            mode = "system"
+        ThemeManager.apply(mode)
+        index = self.theme_selector.findData(mode)
+        if index >= 0 and self.theme_selector.currentIndex() != index:
+            self.theme_selector.blockSignals(True)
+            self.theme_selector.setCurrentIndex(index)
+            self.theme_selector.blockSignals(False)
+        if mode != previous_theme or mode != previous_selector:
+            self.theme_changed.emit(mode)
+        workspace = self.project_workspace
+        if workspace is not None:
+            viewer = settings.viewer
+            workspace.viewer_edit.setText(viewer or "")
+            workspace.viewer_status_label.setText(
+                f"External viewer: {viewer}"
+                if viewer
+                else "External viewer: system default"
+            )
+        controller = self.production_controller
+        if controller is not None:
+            controller.apply_default_model(settings.model_id)
+        self._update_top_bar()
+
+    def _on_provider_settings_changed(self) -> None:
+        controller = self.production_controller
+        if controller is not None:
+            controller.invalidate_provider()
+
+    def _on_model_changed(self, model_id: str) -> None:
+        dialog = self.settings_dialog
+        if dialog is not None:
+            dialog.sync_default_model(model_id or None)
+        self._update_top_bar()
+
+    # ------------------------------------------------------------------
     # API key entry
     # ------------------------------------------------------------------
 
     def set_credentials(self, credentials: CredentialService) -> None:
         self.credentials = credentials
+        if self.settings_dialog is not None:
+            self.settings_dialog.set_credentials(credentials)
         self._refresh_api_key_status()
 
     def _refresh_api_key_status(self) -> None:
-        try:
-            configured = self.credentials.get_openrouter_key() is not None
-        except Exception:
-            configured = False
-        if configured:
-            self.api_key_status_label.setText(
-                "OpenRouter API key configured (hidden; never saved in "
-                "settings)."
-            )
-        else:
-            self.api_key_status_label.setText(
-                "No OpenRouter API key configured."
-            )
+        if self.settings_dialog is not None:
+            self.settings_dialog.refresh_api_key_status()
 
     def api_key_status_text(self) -> str:
-        return self.api_key_status_label.text()
+        if self.settings_dialog is not None:
+            return self.settings_dialog.api_key_status_text()
+        return "OpenRouter API key not configured."
 
     def save_api_key(self) -> None:
-        value = self.api_key_edit.text()
-        remember = bool(self.api_key_remember.isChecked())
-        self.credentials.set_openrouter_key(value if value.strip() else None, remember)
-        self.api_key_edit.clear()
-        self._refresh_api_key_status()
+        if self.settings_dialog is not None:
+            self.settings_dialog.save_api_key()
 
     def clear_api_key(self) -> None:
+        if self.settings_dialog is not None:
+            self.settings_dialog.clear_api_key()
+            return
         self.credentials.set_openrouter_key(None, remember=False)
-        self.api_key_edit.clear()
         self._refresh_api_key_status()
 
     # ------------------------------------------------------------------

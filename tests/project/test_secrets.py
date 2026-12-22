@@ -104,6 +104,21 @@ def test_missing_keyring_dependency_falls_back_to_session(monkeypatch):
     assert service.get_openrouter_key() == "no-keyring-key"
 
 
+def test_openrouter_key_source_reports_precedence():
+    fake = FakeKeyring()
+    service = CredentialService(env={}, keyring_backend=fake)
+    assert service.openrouter_key_source() is None
+    service.set_openrouter_key("session-value", remember=False)
+    assert service.openrouter_key_source() == "session"
+    service.set_openrouter_key("remembered-value", remember=True)
+    assert service.openrouter_key_source() == "keyring"
+    env_service = CredentialService(
+        env={CredentialService.ENV_VAR: _ENV_SAMPLE},
+        keyring_backend=fake,
+    )
+    assert env_service.openrouter_key_source() == "environment"
+
+
 def test_environment_is_read_dynamically(monkeypatch):
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     fake = FakeKeyring()

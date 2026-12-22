@@ -71,6 +71,14 @@ class _GenerationJob:
     job_id: JobId | None = None
 
 
+@dataclass
+class _ModelPickerContext:
+    asset: Any
+    prompt: str
+    references: Any
+    initial_model_id: str | None
+
+
 class ProductionController(QObject):
     """Connect generation, approval, viewer, and workspace signals."""
 
@@ -145,6 +153,11 @@ class ProductionController(QObject):
 
         self.viewer = viewer if viewer is not None else AttemptViewer()
         self.comparison = comparison if comparison is not None else AttemptComparison()
+        self._catalog_jobs = JobController(window if window is not None else self)
+        self._model_picker_pending: _ModelPickerContext | None = None
+        self._catalog_job_id: JobId | None = None
+        self._catalog_request_token = 0
+        self._disposed = False
         self.center_panel = self._build_center_panel()
         self.viewer_stack: QStackedWidget = self.center_panel.viewer_stack
 
@@ -154,7 +167,7 @@ class ProductionController(QObject):
             "Choose or change the model used for the next confirmed generation"
         )
         self.choose_model_action.triggered.connect(
-            lambda _checked=False: self.open_model_picker()
+            lambda _checked=False: self.request_model_picker()
         )
 
         self._model_picker_factory = model_picker_factory or ModelPicker
@@ -212,6 +225,13 @@ class ProductionController(QObject):
     def dispose(self) -> None:
         """Detach from shared controllers before this project shell is replaced."""
 
+        self._disposed = True
+        self._cancel_pending_catalog_load()
+        try:
+            self._catalog_jobs.cancel_queued_jobs()
+        except Exception:
+            pass
+        self._schedule_catalog_jobs_cleanup()
         try:
             self.job_controller.job_cancelled.disconnect(self._on_job_cancelled)
         except Exception:
@@ -487,6 +507,25 @@ class ProductionController(QObject):
                 raise AssetGenError("No image provider is configured.")
         return self._provider
 
+    def invalidate_provider(self) -> None:
+        """Drop cached provider, catalog, and service after settings change."""
+
+        self._cancel_pending_catalog_load()
+        if self._provider_factory is not None:
+            self._provider = None
+        self._catalog = None
+        self._generation_service = None
+
+    def apply_default_model(self, model_id: str | None) -> None:
+        """Adopt a settings-provided default model without re-saving it."""
+
+        if model_id == self._chosen_model_id:
+            return
+        self._chosen_model_id = model_id
+        if self._chosen_model is not None and self._chosen_model.id != model_id:
+            self._chosen_model = None
+        self.model_changed.emit(model_id or "")
+
     def _set_status(self, text: str, *, show: bool = True) -> None:
         self.status_text = str(text)
         self.status_label.setText(self.status_text)
@@ -537,6 +576,23 @@ class ProductionController(QObject):
         if not self._require_writable():
             self._set_error("Project is read-only; model selection is disabled.")
             return None
+        if self._model_picker_pending is not None:
+            self._set_status("Model catalog is already loading.")
+            return None
+        context = self._prepare_model_picker_context(asset_id, initial_model_id)
+        if context is None:
+            return None
+        try:
+            catalog = self.model_catalog
+        except Exception as exc:
+            self._set_error(f"Model selection unavailable: {exc}")
+            self._set_status("Model catalog unavailable.")
+            return None
+        return self._present_model_picker(context, catalog=catalog)
+
+    def _prepare_model_picker_context(
+        self, asset_id: str | None, initial_model_id: str | None
+    ) -> _ModelPickerContext | None:
         set_id = self._active_set_id()
         asset_id = asset_id or self._workspace_selected_asset()
         asset = None
@@ -561,10 +617,7 @@ class ProductionController(QObject):
                 )
             except (AssetGenError, OSError, IntegrityError):
                 references = ()
-        # Catalog creation is cheap; the picker calls catalog.models() once.
-        catalog = self.model_catalog
-        picker = self._model_picker_factory(
-            catalog,
+        return _ModelPickerContext(
             asset=asset,
             prompt=prompt,
             references=references,
@@ -574,8 +627,30 @@ class ProductionController(QObject):
                 else self._chosen_model_id
             ),
         )
-        self.last_model_picker = picker
-        model = picker.present_model()
+
+    def _present_model_picker(
+        self,
+        context: _ModelPickerContext,
+        *,
+        catalog: ModelCatalog | None = None,
+    ) -> ModelInfo | None:
+        try:
+            resolved_catalog = (
+                catalog if catalog is not None else self.model_catalog
+            )
+            picker = self._model_picker_factory(
+                resolved_catalog,
+                asset=context.asset,
+                prompt=context.prompt,
+                references=context.references,
+                initial_model_id=context.initial_model_id,
+            )
+            self.last_model_picker = picker
+            model = picker.present_model()
+        except Exception as exc:
+            self._set_error(f"Model selection unavailable: {exc}")
+            self._set_status("Model catalog unavailable.")
+            return None
         if model is None:
             self._set_status("Model selection cancelled.")
             return None
@@ -587,9 +662,106 @@ class ProductionController(QObject):
                 self.settings.save()
             except Exception:
                 pass
+        self._clear_error()
         self.model_changed.emit(model.id)
         self._set_status(f"Model selected: {model.id}")
         return model
+
+    def request_model_picker(
+        self,
+        asset_id: str | None = None,
+        *,
+        initial_model_id: str | None = None,
+    ) -> bool:
+        """Open the picker, loading the catalog in a dedicated background job."""
+
+        if not self._require_writable():
+            self._set_error("Project is read-only; model selection is disabled.")
+            return False
+        if self._model_picker_pending is not None:
+            self._set_status("Model catalog is already loading.")
+            return False
+        context = self._prepare_model_picker_context(asset_id, initial_model_id)
+        if context is None:
+            return False
+        if self._catalog is not None and self._catalog.is_loaded:
+            self._present_model_picker(context, catalog=self._catalog)
+            return True
+        try:
+            catalog = self.model_catalog
+        except Exception as exc:
+            self._set_error(f"Model catalog unavailable: {exc}")
+            self._set_status("Model catalog unavailable.")
+            return False
+        self._catalog_request_token += 1
+        token = self._catalog_request_token
+        self._model_picker_pending = context
+        self._set_status("Loading model catalog…")
+
+        def on_success(_models: Any) -> None:
+            if (
+                self._disposed
+                or token != self._catalog_request_token
+                or self._model_picker_pending is not context
+            ):
+                return
+            self._model_picker_pending = None
+            self._catalog_job_id = None
+            self._present_model_picker(context, catalog=catalog)
+
+        def on_failure(exc: BaseException) -> None:
+            if (
+                self._disposed
+                or token != self._catalog_request_token
+                or self._model_picker_pending is not context
+            ):
+                return
+            self._model_picker_pending = None
+            self._catalog_job_id = None
+            self._set_error(f"Model catalog unavailable: {exc}")
+            self._set_status("Model catalog unavailable.")
+
+        try:
+            job_id = self._catalog_jobs.run_with_control(
+                self.choose_model_action,
+                catalog.models,
+                on_success,
+                on_failure,
+            )
+        except Exception as exc:
+            self._model_picker_pending = None
+            self._catalog_job_id = None
+            self._set_error(f"Model catalog unavailable: {exc}")
+            self._set_status("Model catalog unavailable.")
+            return False
+        self._catalog_job_id = job_id
+        return True
+
+    def _cancel_pending_catalog_load(self) -> None:
+        self._catalog_request_token += 1
+        self._model_picker_pending = None
+        job_id = self._catalog_job_id
+        self._catalog_job_id = None
+        if job_id is not None:
+            try:
+                self._catalog_jobs.cancel_queued(job_id)
+            except Exception:
+                pass
+
+    def _schedule_catalog_jobs_cleanup(self) -> None:
+        jobs = self._catalog_jobs
+
+        def clean_up(*_args: Any, jobs: JobController = jobs) -> None:
+            jobs.deleteLater()
+
+        try:
+            if jobs.active_count == 0:
+                jobs.deleteLater()
+                return
+            jobs.job_succeeded.connect(clean_up)
+            jobs.job_failed.connect(clean_up)
+        except RuntimeError:
+            pass
 
     # ------------------------------------------------------------------
     # Generation flow

@@ -143,6 +143,40 @@ class FakeProvider:
                 self.active -= 1
 
 
+class FailingCatalogProvider(FakeProvider):
+    def list_models(self):
+        with self._lock:
+            self.list_calls += 1
+        raise ProviderTransportError("catalog boom")
+
+
+class FailOnceCatalogProvider(FakeProvider):
+    def __init__(self):
+        super().__init__()
+        self._failed = False
+
+    def list_models(self):
+        if not self._failed:
+            self._failed = True
+            with self._lock:
+                self.list_calls += 1
+            raise ProviderTransportError("catalog boom")
+        return super().list_models()
+
+
+class BlockingCatalogProvider(FakeProvider):
+    def __init__(self):
+        super().__init__()
+        self.list_entered = threading.Event()
+        self.list_release = threading.Event()
+
+    def list_models(self):
+        self.list_entered.set()
+        if not self.list_release.wait(5):
+            raise AssertionError("test did not release catalog provider")
+        return super().list_models()
+
+
 class ModalDriver:
     """Drive modal dialogs from a timer while the GUI event loop is nested."""
 
@@ -160,7 +194,6 @@ class ModalDriver:
         return self
 
     def _poll(self):
-        self.qapp.processEvents()
         widget = QApplication.activeModalWidget()
         if widget is None:
             return
@@ -1017,3 +1050,212 @@ def test_visible_workspace_choose_model_action_reopens_picker_after_choice(
     assert len(seen) == 1
     assert controller.chosen_model_id == "test/warn"
     assert provider.list_calls == 1
+
+
+def test_open_model_picker_surfaces_provider_error_instead_of_silent_failure(
+    qapp, make_store, asset_factory
+):
+    store = make_store((asset_factory("A"),))
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = make_controller(store, FailingCatalogProvider(), workspace=workspace)
+    assert controller.open_model_picker("A") is None
+    assert controller.last_error is not None
+    assert "catalog boom" in controller.last_error
+    assert not controller.error_label.isHidden()
+    assert "unavailable" in controller.status_text.lower()
+
+
+def test_successful_model_pick_clears_previous_catalog_error(
+    qapp, make_store, asset_factory
+):
+    store = make_store((asset_factory("A"),))
+    provider = FailOnceCatalogProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = make_controller(store, provider, workspace=workspace)
+    assert controller.open_model_picker("A") is None
+    assert controller.last_error is not None
+    assert not controller.error_label.isHidden()
+
+    driver = ModalDriver(qapp)
+    driver.on(ModelPicker, choose_model("test/good"))
+    chosen = driver.run(lambda: controller.open_model_picker("A"))
+    assert chosen is not None
+    assert chosen.id == "test/good"
+    assert controller.last_error is None
+    assert controller.error_label.isHidden()
+    assert controller.error_label.text() == ""
+
+
+def test_choose_model_action_surfaces_missing_api_key_error(qapp, tmp_path):
+    from assetgen.project.settings import AppSettings
+    from assetgen.project.secrets import CredentialService
+    from assetgen.ui.launcher import ProjectLauncher
+
+    settings = AppSettings.load(tmp_path / "settings.json")
+    credentials = CredentialService(env={}, keyring_backend=None)
+    launcher = ProjectLauncher(settings, credentials=credentials)
+    window = launcher.window
+    try:
+        launcher.create_project(tmp_path / "MissingKey.assetgen", "MissingKey")
+        controller = window.production_controller
+        assert controller is not None
+        action = controller.choose_model_action
+        action.trigger()
+        qapp.processEvents()
+        assert controller.last_error is not None
+        assert "No OpenRouter API key configured" in controller.last_error
+        assert "Settings" in controller.last_error
+        assert not controller.error_label.isHidden()
+        assert "unavailable" in controller.status_text.lower()
+        assert action.isEnabled()
+    finally:
+        launcher.close_project()
+        window.close()
+
+
+def test_choose_model_action_loads_catalog_in_background_and_opens_picker(
+    qapp, make_store, asset_factory, wait_until
+):
+    store = make_store((asset_factory("A"),))
+    provider = BlockingCatalogProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = make_controller(store, provider, workspace=workspace)
+    seen: list[ModelPicker] = []
+
+    def choose(picker: ModelPicker):
+        seen.append(picker)
+        assert picker.choose_model("test/good") is True
+
+    action = next(
+        candidate
+        for candidate in workspace.production_menu.actions()
+        if candidate.objectName() == "chooseModelAction"
+    )
+    driver = ModalDriver(qapp)
+    driver.on(ModelPicker, choose)
+    driver.timer.start()
+    try:
+        action.trigger()
+        assert controller.status_text == "Loading model catalog…"
+        assert not action.isEnabled()
+        assert provider.list_entered.wait(2)
+        provider.list_release.set()
+        wait_until(lambda: controller.chosen_model_id == "test/good", timeout=5.0)
+    finally:
+        driver.timer.stop()
+        qapp.processEvents()
+    if driver.error is not None:
+        raise driver.error
+    assert len(seen) == 1
+    assert provider.list_calls == 1
+    assert action.isEnabled()
+
+
+def test_stale_catalog_result_after_dispose_or_invalidate_is_ignored(
+    qapp, make_store, asset_factory
+):
+    from PySide6.QtWidgets import QApplication
+
+    for action_name in ("dispose", "invalidate"):
+        store = make_store((asset_factory("A"),))
+        provider = BlockingCatalogProvider()
+        workspace = ProductionWorkspace(store=store)
+        workspace.select_asset("A")
+        controller = make_controller(store, provider, workspace=workspace)
+        assert controller.request_model_picker("A") is True
+        assert provider.list_entered.wait(2)
+        if action_name == "dispose":
+            controller.dispose()
+        else:
+            controller.invalidate_provider()
+        provider.list_release.set()
+        deadline = time.monotonic() + 0.3
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert QApplication.activeModalWidget() is None
+        assert controller._model_picker_pending is None
+
+
+def test_generate_during_pending_catalog_load_does_not_open_second_picker(
+    qapp, make_store, asset_factory, wait_until
+):
+    store = make_store((asset_factory("A"),))
+    provider = BlockingCatalogProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    controller = make_controller(store, provider, workspace=workspace)
+    assert controller.request_model_picker("A") is True
+    assert provider.list_entered.wait(2)
+    seen: list[ModelPicker] = []
+
+    def choose(picker: ModelPicker):
+        seen.append(picker)
+        assert picker.choose_model("test/good") is True
+
+    driver = ModalDriver(qapp)
+    driver.on(ModelPicker, choose)
+    driver.timer.start()
+    try:
+        assert controller.open_model_picker("A") is None
+        assert controller.request_generate("A") is False
+        assert controller.status_text == "Model catalog is already loading."
+        assert provider.list_calls == 0
+        assert controller.chosen_model_id is None
+        provider.list_release.set()
+        wait_until(lambda: controller.chosen_model_id == "test/good", timeout=5.0)
+    finally:
+        provider.list_release.set()
+        driver.timer.stop()
+        qapp.processEvents()
+    if driver.error is not None:
+        raise driver.error
+    assert len(seen) == 1
+    assert provider.list_calls == 1
+
+
+def test_dispose_with_window_parented_catalog_job_cleans_up_without_restore_error(
+    qapp, make_store, asset_factory, caplog
+):
+    import logging
+
+    from PySide6.QtCore import QEvent, QObject
+    from shiboken6 import isValid
+
+    store = make_store((asset_factory("A"),))
+    provider = BlockingCatalogProvider()
+    workspace = ProductionWorkspace(store=store)
+    workspace.select_asset("A")
+    window = QObject()
+    controller = ProductionController(
+        store, provider, workspace=workspace, window=window
+    )
+    assert controller.request_model_picker("A") is True
+    assert provider.list_entered.wait(2)
+    catalog_jobs = controller._catalog_jobs
+    assert catalog_jobs.parent() is window
+
+    with caplog.at_level(logging.ERROR, logger="assetgen.ui.workers"):
+        controller.dispose()
+        qapp.processEvents()
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qapp.processEvents()
+        provider.list_release.set()
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            time.sleep(0.01)
+            if not isValid(catalog_jobs):
+                break
+
+    assert not [
+        record
+        for record in caplog.records
+        if "job success callback failed" in record.getMessage()
+    ]
+    assert qapp.activeModalWidget() is None
+    assert not isValid(catalog_jobs)

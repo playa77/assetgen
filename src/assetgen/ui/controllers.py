@@ -94,6 +94,49 @@ class SettingsController:
         self.save()
         return self.settings.viewer
 
+    def update_application_settings(
+        self,
+        *,
+        provider: Any,
+        base_url: Any,
+        model_id: Any,
+        theme: Any,
+        viewer: Any,
+    ) -> dict[str, Any]:
+        """Validate and persist the editable settings as one atomic update.
+
+        Candidates are normalized before assignment; validation remains in
+        ``AppSettings.save``.  On any failure the previous in-memory values are
+        restored so callers never observe a partially applied update.
+        """
+
+        def _trim_required(value: Any) -> Any:
+            return value.strip() if isinstance(value, str) else value
+
+        def _trim_optional(value: Any) -> Any:
+            if isinstance(value, str):
+                text = value.strip()
+                return text or None
+            return value
+
+        candidates = {
+            "provider": _trim_required(provider),
+            "base_url": _trim_optional(base_url),
+            "model_id": _trim_optional(model_id),
+            "theme": _trim_required(theme),
+            "viewer": _trim_optional(viewer),
+        }
+        previous = {name: getattr(self.settings, name) for name in candidates}
+        try:
+            for name, value in candidates.items():
+                setattr(self.settings, name, value)
+            self.save()
+        except Exception:
+            for name, value in previous.items():
+                setattr(self.settings, name, value)
+            raise
+        return {name: getattr(self.settings, name) for name in candidates}
+
 
 @dataclass
 class _GateEntry:

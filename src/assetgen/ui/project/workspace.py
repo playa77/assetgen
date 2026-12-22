@@ -63,6 +63,7 @@ class ProjectWorkspace(QWidget):
     import_completed = Signal(object)
     sync_completed = Signal(object)
     sets_changed = Signal()
+    viewer_preference_changed = Signal(str)
     error_occurred = Signal(str)
 
     def __init__(
@@ -479,6 +480,7 @@ class ProjectWorkspace(QWidget):
             f"External viewer: {value}" if value else "External viewer: system default"
         )
         self.status_label.setText("Saved external viewer preference.")
+        self.viewer_preference_changed.emit(value or "")
         return True
 
     def open_internal_exports_folder(self) -> bool:
