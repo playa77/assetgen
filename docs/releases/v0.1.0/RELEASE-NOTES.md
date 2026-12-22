@@ -18,7 +18,7 @@ its checksum:
 
 ```bash
 sha256sum assetgen-v0.1.0-linux-x86_64
-# edd6a5341651c1e31af97e83c6b29faf30c066bbecbc9f699a06caf5d3cfb2fc
+# dc617dcdc8cc695dacb59729e0769216f79d463118ec868a9f02471ac928175c
 ```
 
 Then make it executable and run it:
@@ -30,7 +30,7 @@ chmod +x assetgen-v0.1.0-linux-x86_64
 ```
 
 The standalone executable is a PyInstaller one-file Linux x86_64 binary
-(115 MB / 119,778,528 bytes); it unpacks its runtime to a temporary directory
+(114.2 MiB / 119,777,168 bytes); it unpacks its runtime to a temporary directory
 at launch. System keyring access is optional; API keys can also come from
 `OPENROUTER_API_KEY` or a session-only field in Settings. No API key, project
 data, or settings are included.
@@ -112,12 +112,12 @@ network, API key, or paid call — and exits 0 only when all nine scenarios pass
 
 ## Verification for this release
 
-- Full offscreen test suite: **942 passed, 3 skipped**
+- Full offscreen test suite: **943 passed, 3 skipped**
   (the 3 skips are the real Exit Wound checkout tests, which require
   `EXITWOUND_CHECKOUT`).
 - Acceptance harness: **9/9 scenarios passed**.
 - Packaged executable gate (`tests/e2e/test_packaged.py`): **2 passed** on a
-  fresh PyInstaller build; the release tarball was extracted and ran
+  fresh PyInstaller build; the standalone executable was built and ran
   `--smoke-test` (exit 0) and `--acceptance-report` (9/9 passed).
 - UI rendered and inspected offscreen at 1440×900 in light and dark themes:
   candidate strip shows every attempt with the approved candidate marked,
