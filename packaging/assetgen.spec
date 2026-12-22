@@ -1,5 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""One-folder PyInstaller bundle for the AssetGen desktop/CLI executable."""
+"""One-folder PyInstaller bundle for the AssetGen desktop/CLI executable.
+
+Used only by the local packaged test gate (`tests/e2e/test_packaged.py`), which
+builds it under ``build/packaged-gate``. Release builds use
+``packaging/assetgen-standalone.spec``; that standalone executable is the only
+artifact in ``dist/``.
+"""
 
 from pathlib import Path
 
@@ -11,6 +17,16 @@ project_root = (
     if (_spec_location / "assetgen.spec").is_file()
     else _spec_location
 )
+
+# `dist/` is reserved for the standalone release artifact. This one-folder
+# bundle is only for the local packaged test gate and must build under build/.
+_distpath = Path(DISTPATH).resolve()
+_repo_dist = (project_root / "dist").resolve()
+if _distpath == _repo_dist or _repo_dist in _distpath.parents:
+    raise SystemExit(
+        "packaging/assetgen.spec builds the local packaged-gate bundle and "
+        "must not write into dist/; pass --distpath build/packaged-gate/dist"
+    )
 
 # Public format specification copied into the bundle for copyable format help.
 datas = [(str(project_root / "docs" / "project-format.md"), "docs")]

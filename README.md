@@ -178,7 +178,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/e2e/test_acceptance.p
 EXITWOUND_CHECKOUT=/path/to/exitwound QT_QPA_PLATFORM=offscreen \
   .venv/bin/python -m pytest tests/importers/exitwound -v
 
-# Packaged executable gate (builds dist/assetgen/assetgen if stale)
+# Packaged executable gate (builds build/packaged-gate/dist/assetgen/assetgen if stale)
 QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/e2e/test_packaged.py -v
 ```
 
@@ -220,14 +220,15 @@ Release artifact — standalone single-file executable:
   packaging/assetgen-standalone.spec
 ```
 
-One-folder bundle (local packaged test gate only, not published):
+One-folder bundle (local packaged test gate only, built under `build/`):
 
 ```bash
-.venv/bin/python -m PyInstaller --clean --noconfirm packaging/assetgen.spec
+.venv/bin/python -m PyInstaller --clean --noconfirm \
+  --distpath build/packaged-gate/dist --workpath build/packaged-gate/work \
+  packaging/assetgen.spec
 ```
 
-Verify the standalone executable (`dist/standalone/assetgen`; substitute
-`dist/assetgen/assetgen` for the local test bundle):
+Verify the standalone release executable (`dist/standalone/assetgen`):
 
 ```bash
 tmp="$(mktemp -d)"
@@ -237,9 +238,10 @@ QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data
   dist/standalone/assetgen --acceptance-report "$tmp/report"
 ```
 
-The standalone executable output is `dist/standalone/assetgen` (a single
-self-contained file); the test bundle output is `dist/assetgen/assetgen` (plus
-its `_internal` runtime directory). Both are verified with `--smoke-test` and
+`dist/` holds only the release artifact: `dist/standalone/assetgen` (a single
+self-contained file). The one-folder test bundle is built under
+`build/packaged-gate/dist/assetgen` (plus its `_internal` runtime directory) and
+stays out of `dist/`. Both artifacts are verified with `--smoke-test` and
 `--acceptance-report` under isolated XDG directories.
 The bundle entry point is `assetgen.cli` (also runnable through
 `src/assetgen/__main__.py` for `python -m assetgen`), includes

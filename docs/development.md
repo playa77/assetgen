@@ -180,13 +180,17 @@ reports 113 assets for a real checkout with unchanged source hashes.
 
 ## Packaging and bundle notes
 
-Build the one-folder Linux executable with the project venv:
+Build the one-folder Linux executable for the local packaged test gate (kept
+under `build/`, never in `dist/`):
 
 ```bash
-.venv/bin/python -m PyInstaller --clean --noconfirm packaging/assetgen.spec
+.venv/bin/python -m PyInstaller --clean --noconfirm \
+  --distpath build/packaged-gate/dist --workpath build/packaged-gate/work \
+  packaging/assetgen.spec
 ```
 
-Build the standalone single-file Linux executable (`dist/standalone/assetgen`):
+Build the standalone single-file Linux executable (`dist/standalone/assetgen`),
+the only release artifact under `dist/`:
 
 ```bash
 .venv/bin/python -m PyInstaller --clean --noconfirm \
@@ -200,8 +204,8 @@ as the single binary asset (`assetgen-<tag>-linux-x86_64`); do not publish the
 one-folder bundle tarball. See `AGENTS.md` for the checklist, asset naming,
 checksums, and post-upload verification.
 
-Verify the artifact you built (`dist/standalone/assetgen` is the release
-artifact; `dist/assetgen/assetgen` is the local test bundle):
+Verify the release artifact you built (`dist/standalone/assetgen`; the local
+test bundle is `build/packaged-gate/dist/assetgen/assetgen`):
 
 ```bash
 tmp="$(mktemp -d)"
@@ -212,8 +216,10 @@ QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data
 ```
 
 `packaging/assetgen-standalone.spec` builds the single-file
-`dist/standalone/assetgen`; `packaging/assetgen.spec` builds the one-folder
-test bundle `dist/assetgen/assetgen` plus `_internal/` (not published).
+`dist/standalone/assetgen` (the only release artifact in `dist/`);
+`packaging/assetgen.spec` builds the one-folder test bundle
+`build/packaged-gate/dist/assetgen/assetgen` plus `_internal/` (not published
+and not in `dist/`).
 It analyzes `src/assetgen/cli.py` (the same CLI used by
 `python -m assetgen`), includes `docs/project-format.md` under
 the bundle's `docs/` data directory, collects all `keyring.backends` modules
@@ -234,8 +240,9 @@ The packaged tests run the executable offscreen with isolated temporary
   XDG config/data/cache roots are never created or written);
 - the test compares git status and real-home config snapshots before/after and
   rejects writes outside the isolated temporary/report/build locations;
-- the test inspects `build/assetgen/warn-assetgen.txt` for missing required
-  runtime imports (Pillow/PIL, PySide6, keyring, platformdirs, assetgen).
+- the test inspects `build/packaged-gate/work/assetgen/warn-assetgen.txt` for
+  missing required runtime imports (Pillow/PIL, PySide6, keyring,
+  platformdirs, assetgen).
 
 Known optional PyInstaller warnings: optional keyring/DBus backends report
 missing platform-specific helper modules (`dbus`, `gi` for SecretService/

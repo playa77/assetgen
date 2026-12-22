@@ -16,8 +16,13 @@ from assetgen.formats.inventory import parse_inventory
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = ROOT / "packaging" / "assetgen.spec"
-EXE = ROOT / "dist" / "assetgen" / "assetgen"
-WARN_FILE = ROOT / "build" / "assetgen" / "warn-assetgen.txt"
+# The local packaged gate builds its one-folder bundle outside `dist/`:
+# `dist/` holds only the standalone release artifact built from
+# `packaging/assetgen-standalone.spec`.
+GATE_DIST = ROOT / "build" / "packaged-gate" / "dist"
+GATE_WORK = ROOT / "build" / "packaged-gate" / "work"
+EXE = GATE_DIST / "assetgen" / "assetgen"
+WARN_FILE = GATE_WORK / "assetgen" / "warn-assetgen.txt"
 
 REQUIRED_RUNTIME_MODULES = ("PIL", "PySide6", "keyring", "platformdirs", "assetgen")
 _MISSING_MODULE_LINE_RE = re.compile(
@@ -126,6 +131,10 @@ def packaged_executable():
                 "PyInstaller",
                 "--clean",
                 "--noconfirm",
+                "--distpath",
+                str(GATE_DIST),
+                "--workpath",
+                str(GATE_WORK),
                 "packaging/assetgen.spec",
             ],
             cwd=ROOT,
