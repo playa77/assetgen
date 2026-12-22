@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from assetgen.domain.models import ImageFormat
+from assetgen.generation import ProviderImage
 from assetgen.project.secrets import CredentialService
 from assetgen.project.settings import AppSettings
 from assetgen.project.store import ProjectStore
@@ -25,6 +26,8 @@ from PySide6.QtWidgets import (
     QToolBar,
     QToolButton,
 )
+
+from .conftest import png_bytes
 
 
 def _asset_with_attempt(store, add_attempt, asset_id, number=1, **kwargs):
@@ -1105,3 +1108,60 @@ def test_workspace_canvas_is_dominant_and_metadata_collapsed_without_controller(
     assert layout.itemAt(2).widget() is workspace.candidate_strip
     assert getattr(workspace, "viewer_placeholder_label", None) is None
     workspace.close()
+
+
+def test_production_preview_canvas_is_large_in_main_window(
+    qapp, tmp_path, make_store, asset_factory, add_attempt, approve_asset
+):
+    store = make_store((asset_factory("A", size=(64, 64)),))
+    colors = (
+        (210, 40, 40, 255),
+        (40, 210, 40, 255),
+        (40, 40, 210, 255),
+    )
+    for number, color in enumerate(colors, start=1):
+        add_attempt(
+            store,
+            "A",
+            number=number,
+            images=(
+                ProviderImage(
+                    png_bytes(size=(64, 64), color=color), "image/png"
+                ),
+            ),
+        )
+    approve_asset(store, "A", 2)
+
+    settings = AppSettings.load(tmp_path / "settings.json")
+    window = MainWindow(
+        settings=settings,
+        credentials=CredentialService(env={}, keyring_backend=None),
+    )
+    try:
+        window.resize(1440, 900)
+        window.set_project(store)
+        window.show()
+        qapp.processEvents()
+        ws = window.production_workspace
+        assert ws is not None
+        ws.select_asset("A")
+        ctrl = window.production_controller
+        assert ctrl is not None
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not ctrl.viewer.canvas.has_image:
+            qapp.processEvents()
+            time.sleep(0.01)
+        qapp.processEvents()
+        assert ctrl.viewer.canvas.has_image
+
+        assert ctrl.viewer.metadata_panel.isHidden()
+        assert ctrl.viewer.canvas.height() >= 300
+        assert ctrl.viewer.canvas.height() >= 0.55 * ctrl.viewer_stack.height()
+        assert ws.candidate_strip.isVisible()
+        assert ws.candidate_strip.height() <= 220
+        assert ctrl.viewer_stack.currentWidget() is ctrl.viewer
+        assert ws.splitter.widget(1) is ws.center_pane
+        assert ws.viewer_host.layout().count() == 1
+    finally:
+        window.close()
+        qapp.processEvents()

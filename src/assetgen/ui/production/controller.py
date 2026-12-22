@@ -254,6 +254,7 @@ class ProductionController(QObject):
                 (getattr(workspace, "cancel_queued_requested", None), self._on_cancel_queued_requested),
                 (getattr(workspace, "compare_requested", None), self.open_comparison),
                 (getattr(workspace, "asset_selected", None), self._on_asset_selected),
+                (getattr(workspace, "attempt_selected", None), self._on_attempt_selected),
                 (getattr(workspace, "next_requested", None), self._on_next_requested),
             ):
                 if signal is not None and slot is not None:
@@ -309,12 +310,28 @@ class ProductionController(QObject):
         return panel
 
     def _attach_workspace(self, workspace: ProductionWorkspace) -> None:
-        layout = workspace.viewer_pane.layout()
-        if layout is not None:
-            layout.insertWidget(1, self.center_panel, 1)
-        placeholder = getattr(workspace, "viewer_placeholder_label", None)
-        if placeholder is not None:
-            placeholder.setVisible(False)
+        host = getattr(workspace, "viewer_host", None)
+        if host is not None:
+            host_layout = host.layout()
+            if host_layout is not None:
+                # The host ships with empty-state stretches and a placeholder
+                # label; the controller's center panel is its only child.
+                while host_layout.count():
+                    item = host_layout.takeAt(0)
+                    widget = item.widget() if item is not None else None
+                    if widget is not None:
+                        widget.setVisible(False)
+                host_layout.addWidget(self.center_panel, 1)
+            empty_label = getattr(workspace, "viewer_empty_label", None)
+            if empty_label is not None:
+                empty_label.setVisible(False)
+        else:
+            layout = workspace.viewer_pane.layout()
+            if layout is not None:
+                layout.insertWidget(1, self.center_panel, 1)
+            placeholder = getattr(workspace, "viewer_placeholder_label", None)
+            if placeholder is not None:
+                placeholder.setVisible(False)
         workspace.generate_requested.connect(self._on_generate_requested)
         workspace.approve_requested.connect(self._on_approve_requested_signal)
         workspace.revoke_requested.connect(self._on_revoke_requested_signal)
@@ -323,6 +340,8 @@ class ProductionController(QObject):
         )
         workspace.compare_requested.connect(self.open_comparison)
         workspace.asset_selected.connect(self._on_asset_selected)
+        if hasattr(workspace, "attempt_selected"):
+            workspace.attempt_selected.connect(self._on_attempt_selected)
         workspace.next_requested.connect(self._on_next_requested)
         if hasattr(workspace, "set_loaded"):
             workspace.set_loaded.connect(self._on_workspace_set_loaded)
@@ -355,6 +374,25 @@ class ProductionController(QObject):
 
     def _on_workspace_set_loaded(self, _set_id: str) -> None:
         self._apply_workspace_viewer_preferences()
+        selected = (
+            getattr(self.workspace, "selected_asset_id", None)
+            if self.workspace is not None
+            else None
+        )
+        if selected:
+            self._selected_asset_id = selected
+            self._on_asset_selected(selected)
+            return
+        self._selected_asset_id = None
+        self._current_attempt = None
+        self.comparison.clear()
+        self.viewer_stack.setCurrentWidget(self.viewer)
+        self._comparison_asset_id = None
+        self._comparison_attempt_number = None
+        self.viewer.clear()
+        self.comparison_offer = None
+        self.compare_offer_button.setVisible(False)
+        self.compare_offer_button.setText("")
 
     def _apply_workspace_viewer_preferences(self) -> None:
         if self.workspace is None:
@@ -1057,10 +1095,55 @@ class ProductionController(QObject):
             return
         target_number = getattr(self.workspace, "selected_attempt_number", None)
         target = next(
-            (a for a in attempts if a.attempt_number == target_number),
-            attempts[-1],
+            (a for a in attempts if a.attempt_number == target_number), None
         )
+        if target is None:
+            try:
+                approved = self.approval_service.current_approval(set_id, asset_id)
+            except (AssetGenError, OSError):
+                approved = None
+            if approved is not None:
+                target = next(
+                    (
+                        a
+                        for a in attempts
+                        if a.attempt_number == approved.attempt_number
+                    ),
+                    None,
+                )
+        if target is None:
+            target = attempts[-1]
         self._current_attempt = target
+        self.viewer.show_attempt(self.store, set_id, target, image_index=0)
+        self._offer_comparison_for(asset_id, target, attempts)
+
+    def _on_attempt_selected(self, attempt_number: int) -> None:
+        if self._updating_workspace or self._disposed:
+            return
+        asset_id = self._workspace_selected_asset()
+        if not asset_id:
+            return
+        set_id = self._active_set_id()
+        try:
+            attempts = AttemptRecorder(self.store).list(set_id, asset_id)
+        except AssetGenError:
+            return
+        target = next(
+            (
+                attempt
+                for attempt in attempts
+                if attempt.attempt_number == attempt_number
+            ),
+            None,
+        )
+        if target is None:
+            return
+        self._selected_asset_id = asset_id
+        self._current_attempt = target
+        self.comparison.clear()
+        self.viewer_stack.setCurrentWidget(self.viewer)
+        self._comparison_asset_id = None
+        self._comparison_attempt_number = None
         self.viewer.show_attempt(self.store, set_id, target, image_index=0)
         self._offer_comparison_for(asset_id, target, attempts)
 
@@ -1094,13 +1177,6 @@ class ProductionController(QObject):
         ]
         if earlier:
             return earlier[-1], "earlier"
-        others = [
-            attempt
-            for attempt in attempts
-            if attempt.attempt_number != target.attempt_number
-        ]
-        if others:
-            return others[-1], "earlier"
         return None
 
     def _offer_comparison_for(
@@ -1332,6 +1408,7 @@ class ProductionController(QObject):
                 self.workspace.select_asset(asset.id)
         finally:
             self._updating_workspace = False
+        self._on_asset_selected(asset.id)
         return True
 
     def request_approval(
@@ -1414,6 +1491,10 @@ class ProductionController(QObject):
                 self.workspace.select_attempt(approval.attempt_number)
         finally:
             self._updating_workspace = False
+        self._selected_asset_id = asset.id
+        self._current_attempt = attempt
+        self.viewer_stack.setCurrentWidget(self.viewer)
+        self.viewer.show_attempt(self.store, set_id, attempt, image_index=0)
         self._sync_queue_controls()
         attempts: tuple[AttemptRecord, ...] = ()
         try:
