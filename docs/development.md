@@ -184,7 +184,25 @@ Build the one-folder Linux executable with the project venv:
 
 ```bash
 .venv/bin/python -m PyInstaller --clean --noconfirm packaging/assetgen.spec
+```
 
+Build the standalone single-file Linux executable (`dist/standalone/assetgen`):
+
+```bash
+.venv/bin/python -m PyInstaller --clean --noconfirm \
+  --distpath dist/standalone --workpath build/standalone \
+  packaging/assetgen-standalone.spec
+```
+
+**Release policy:** always build an executable for a release and always publish
+a standalone executable (currently Linux x86_64 only) on every GitHub Release
+alongside the one-folder bundle tarball; see `AGENTS.md` for the checklist,
+asset naming, checksums, and post-upload verification.
+
+Verify the artifact you built (substitute `dist/standalone/assetgen` for the
+standalone executable):
+
+```bash
 tmp="$(mktemp -d)"
 QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" \
   dist/assetgen/assetgen --smoke-test
@@ -192,7 +210,9 @@ QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data
   dist/assetgen/assetgen --acceptance-report "$tmp/report"
 ```
 
-`packaging/assetgen.spec` builds `dist/assetgen/assetgen` plus `_internal/`.
+`packaging/assetgen.spec` builds `dist/assetgen/assetgen` plus `_internal/`;
+`packaging/assetgen-standalone.spec` builds the single-file
+`dist/standalone/assetgen`.
 It analyzes `src/assetgen/cli.py` (the same CLI used by
 `python -m assetgen`), includes `docs/project-format.md` under
 the bundle's `docs/` data directory, collects all `keyring.backends` modules

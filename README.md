@@ -206,11 +206,26 @@ snapshots, integrity issues, and the new project location.
 
 ## Packaging and release gate
 
-The PyInstaller specification builds a Linux one-folder executable:
+The project builds both a Linux one-folder bundle and a standalone single-file
+Linux executable. **Every release must build the executable and publish a
+standalone executable (currently Linux x86_64 only) as a GitHub Release asset**
+— see [`AGENTS.md`](AGENTS.md) for the full release checklist.
+
+One-folder bundle:
 
 ```bash
 .venv/bin/python -m PyInstaller --clean --noconfirm packaging/assetgen.spec
+```
 
+Standalone single-file executable:
+
+```bash
+.venv/bin/python -m PyInstaller --clean --noconfirm \
+  --distpath dist/standalone --workpath build/standalone \
+  packaging/assetgen-standalone.spec
+```
+
+```bash
 tmp="$(mktemp -d)"
 QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" \
   dist/assetgen/assetgen --smoke-test
@@ -218,7 +233,10 @@ QT_QPA_PLATFORM=offscreen XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data
   dist/assetgen/assetgen --acceptance-report "$tmp/report"
 ```
 
-Output is `dist/assetgen/assetgen` (plus its `_internal` runtime directory).
+The one-folder bundle output is `dist/assetgen/assetgen` (plus its `_internal`
+runtime directory); the standalone executable output is
+`dist/standalone/assetgen` (a single self-contained file). Both are verified
+with `--smoke-test` and `--acceptance-report` under isolated XDG directories.
 The bundle entry point is `assetgen.cli` (also runnable through
 `src/assetgen/__main__.py` for `python -m assetgen`), includes
 `docs/project-format.md` under the bundle's `docs/` data directory, collects

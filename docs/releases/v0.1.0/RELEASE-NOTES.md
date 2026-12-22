@@ -10,7 +10,25 @@ database, server, account system, or realtime collaboration.
 
 ## Download and run
 
-### Linux x86_64 bundle (no Python installation required)
+### Standalone Linux x86_64 executable (no Python installation required)
+
+Download `assetgen-v0.1.0-linux-x86_64` from this release — a single
+self-contained executable — and verify it:
+
+```bash
+sha256sum assetgen-v0.1.0-linux-x86_64
+# edd6a5341651c1e31af97e83c6b29faf30c066bbecbc9f699a06caf5d3cfb2fc
+```
+
+Then make it executable and run it:
+
+```bash
+chmod +x assetgen-v0.1.0-linux-x86_64
+./assetgen-v0.1.0-linux-x86_64            # desktop shell
+./assetgen-v0.1.0-linux-x86_64 --smoke-test
+```
+
+### Linux x86_64 one-folder bundle (no Python installation required)
 
 Download `assetgen-v0.1.0-linux-x86_64.tar.gz` from this release and verify it:
 
@@ -28,9 +46,11 @@ tar -xzf assetgen-v0.1.0-linux-x86_64.tar.gz
 ```
 
 The bundle is a PyInstaller one-folder Linux executable (116 MB compressed,
-335 MB extracted) built from the `v0.1.0` source. System keyring access is
-optional; API keys can also come from `OPENROUTER_API_KEY` or a session-only
-field in Settings. No API key, project data, or settings are bundled.
+335 MB extracted) built from the `v0.1.0` source; the standalone executable is
+115 MB (119,778,528 bytes) and unpacks its runtime to a temporary directory at
+launch. System keyring access is optional; API keys can also come from
+`OPENROUTER_API_KEY` or a session-only field in Settings. No API key, project
+data, or settings are bundled.
 
 ### From source
 
