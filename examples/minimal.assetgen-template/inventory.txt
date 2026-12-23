@@ -1,0 +1,47 @@
+# AssetGen Inventory 1
+
+## Asset REF-CHAR
+Title: Character identity reference
+Kind: reference
+Groups: character
+Order: 10
+Generate: yes
+References:
+Size: 1024x1024
+Source size: 1024x1024
+Aspect: 1:1
+Alpha: opaque
+Format: png
+Destination: assets/references/character.png
+Mood: Grounded, readable silhouette, and consistent costume details.
+X-owner: upstream-example
+Acceptance:
+```text
+All three views show the same identity and costume; no body part is cropped; the lower-right quarter remains empty; the PNG is opaque.
+```
+Prompt:
+```text
+Create a full-body original fantasy adventurer identity reference sheet on a plain light background. Show one consistent adult character in front, side, and back views. Include a short hooded sage-green jacket, charcoal trousers, brown boots, and a small brass compass clipped to the belt. Keep all three views fully visible with consistent facial features, costume colors, and proportions. Leave the lower-right quarter empty for later labels. Do not include text, logos, borders, weapons, or additional characters.
+```
+
+## Asset CHAR-IDLE
+Title: Idle character sprite
+Kind: sprite
+Groups: character
+Order: 20
+Generate: yes
+References: REF-CHAR
+Size: 512x512
+Aspect: 1:1
+Alpha: transparent
+Format: png
+Destination: assets/characters/character-idle.png
+Mood: Calm, grounded, and immediately readable at game scale.
+Acceptance:
+```text
+The sprite matches REF-CHAR, is fully inside the frame, has a clean transparent background, and remains legible when displayed at 128x128 pixels.
+```
+Prompt:
+```text
+Create one full-body idle sprite of the fantasy adventurer defined in this prompt and guided by REF-CHAR. The character is an adult with a short hooded sage-green jacket, charcoal trousers, brown boots, and a small brass compass clipped to the belt. Use a relaxed standing pose facing three-quarters left, with both feet visible and arms resting naturally. Match the identity and costume colors of the reference. Center the figure with transparent padding on every side. Render a genuinely transparent background with no ground plane, shadow rectangle, text, logo, border, weapon, or additional character. Keep edges clean enough for direct use as a game sprite.
+```

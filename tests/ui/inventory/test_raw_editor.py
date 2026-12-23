@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import assetgen.ui.inventory.raw_editor as raw_editor_module
 from assetgen.formats.inventory import parse_inventory, write_inventory
 from assetgen.project.inventory import InventoryService
 from assetgen.ui.inventory import InventoryWorkspace, RawInventoryEditor
@@ -223,6 +225,29 @@ def test_raw_canonical_export_and_copyable_format_help(
     raw.text_edit.setPlainText("not an inventory")
     with pytest.raises(Exception):
         raw.canonical_text()
+
+
+def test_installed_shared_format_doc_is_used_when_repo_doc_is_unavailable(
+    tmp_path, monkeypatch
+):
+    installed_doc = tmp_path / "share" / "doc" / "assetgen" / "project-format.md"
+    installed_doc.parent.mkdir(parents=True)
+    installed_doc.write_text("# Installed format specification\n", encoding="utf-8")
+    monkeypatch.setattr(
+        raw_editor_module,
+        "_repo_docs_path",
+        lambda: tmp_path / "missing-repository-doc.md",
+    )
+    monkeypatch.setattr(
+        raw_editor_module,
+        "sysconfig",
+        SimpleNamespace(get_path=lambda name: str(tmp_path)),
+        raising=False,
+    )
+
+    assert raw_editor_module.load_format_help_text() == (
+        "# Installed format specification\n"
+    )
 
 
 def test_raw_conflict_preserves_pending_text_and_choices(

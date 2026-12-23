@@ -1,0 +1,9 @@
+include README.md
+include LICENSE
+include AGENTS.md
+recursive-include docs *.md
+recursive-include packaging *.spec
+recursive-include examples *.json *.txt
+recursive-include tests *.py *.json *.jsonl *.md *.txt
+global-exclude *.py[cod]
+global-exclude __pycache__

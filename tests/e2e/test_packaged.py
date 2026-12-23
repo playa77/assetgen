@@ -110,6 +110,7 @@ def test_pyinstaller_warning_inspection_rejects_required_runtime_imports():
 
 def _newest_input_mtime() -> float:
     candidates = [SPEC, ROOT / "pyproject.toml", ROOT / "docs" / "project-format.md"]
+    candidates.extend((ROOT / "examples").rglob("*"))
     candidates.extend((ROOT / "src").rglob("*.py"))
     mtimes = [path.stat().st_mtime for path in candidates if path.is_file()]
     return max(mtimes) if mtimes else 0.0
@@ -334,6 +335,48 @@ def test_packaged_executable_smoke_acceptance_and_first_run_configuration(
     assert validated.returncode == 0, (validated.stdout, validated.stderr)
     assert "Valid:" in validated.stdout
     assert "diagnostic" not in validated.stdout.lower()
+
+    # The public handoff validates and instantiates through the frozen CLI.
+    public_template = ROOT / "examples" / "minimal.assetgen-template"
+    template_validation = _run(
+        packaged_executable,
+        ["validate", str(public_template)],
+        env=env,
+        cwd=paths["work"],
+        timeout=60,
+    )
+    assert template_validation.returncode == 0, (
+        template_validation.stdout,
+        template_validation.stderr,
+    )
+    assert "Valid template 'Example Game Assets': 2 assets, 1 group" in (
+        template_validation.stdout
+    )
+    created_project = report_dir / "PublicExample.assetgen"
+    template_creation = _run(
+        packaged_executable,
+        ["create", str(public_template), str(created_project)],
+        env=env,
+        cwd=paths["work"],
+        timeout=60,
+    )
+    assert template_creation.returncode == 0, (
+        template_creation.stdout,
+        template_creation.stderr,
+    )
+    assert "Created project 'Example Game Assets'" in template_creation.stdout
+    created_config = json.loads(
+        (created_project / "project.json").read_text(encoding="utf-8")
+    )
+    assert created_config["name"] == "Example Game Assets"
+    assert created_config["project_uuid"] != "00000000-0000-0000-0000-000000000000"
+    created_state = json.loads(
+        (created_project / "sets" / "original" / "state.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert created_state["assets"] == {}
+    assert (created_project / "events.jsonl").read_bytes() == b""
 
     # Bundled format help data lives inside the one-folder distribution, and
     # PyInstaller warnings do not report missing required runtime imports.

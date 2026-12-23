@@ -1,0 +1,17 @@
+{
+  "active_set": "original",
+  "export_adapters": {},
+  "format_version": 1,
+  "groups": [
+    {
+      "aliases": [],
+      "description": "Shared character reference and sprite assets.",
+      "display_name": "Character",
+      "id": "character"
+    }
+  ],
+  "name": "Example Game Assets",
+  "project_uuid": "00000000-0000-0000-0000-000000000000",
+  "reference_count_policy": {},
+  "validation_capabilities": {}
+}

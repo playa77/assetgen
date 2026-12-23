@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "assetgen"
 version = "0.1.0"
 description = "Standalone desktop application for authoring, generating, reviewing, and exporting game assets."
+readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -25,11 +26,25 @@ packaging = [
     "PyInstaller>=6.16,<7",
 ]
 
+[project.urls]
+Repository = "https://github.com/playa77/assetgen"
+Documentation = "https://github.com/playa77/assetgen/blob/main/docs/project-format.md"
+Releases = "https://github.com/playa77/assetgen/releases"
+Issues = "https://github.com/playa77/assetgen/issues"
+
 [project.scripts]
 assetgen = "assetgen.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.data-files]
+"share/doc/assetgen" = ["docs/project-format.md"]
+"share/assetgen/examples/minimal.assetgen-template" = [
+    "examples/minimal.assetgen-template/template.json",
+    "examples/minimal.assetgen-template/project.json",
+    "examples/minimal.assetgen-template/inventory.txt",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

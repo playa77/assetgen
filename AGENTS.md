@@ -84,6 +84,12 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/ui/production -q
 
 - Preserve plain-text project metadata and the primary-image-only approval
   rule (only image index 0 of an attempt can be approved).
+- Keep `docs/project-format.md`, the three-file
+  `examples/minimal.assetgen-template/`, `TemplateService.load`, and the
+  `assetgen validate`/`assetgen create` workflows synchronized. Upstream
+  producers author standalone inventory or portable templates only; they must
+  not synthesize native sets, events, attempts, approvals, history, secrets, or
+  machine-specific roots. Run `tests/test_public_format.py` after format changes.
 - Palette: neutral stone/charcoal surfaces with muted sage accents in light
   and dark themes; avoid blue-dominant themes.
 - Read-only project windows must keep every mutating action disabled.
