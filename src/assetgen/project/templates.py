@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from assetgen.domain.errors import ConflictError, IntegrityError, ValidationFailed
+from assetgen.domain.models import AssetDefinition
 from assetgen.domain.project import FORMAT_VERSION, ProjectConfig
 from assetgen.formats.inventory import parse_inventory, write_inventory
 from assetgen.formats.jsonio import dumps_json, read_json
@@ -91,6 +92,16 @@ class TemplateManifest:
                 "template.json is missing fields: " + ", ".join(sorted(missing))
             )
         return cls(format_version=data["format_version"], name=data["name"])
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateDefinition:
+    """A fully validated, definitions-only portable template."""
+
+    manifest: TemplateManifest
+    config: ProjectConfig
+    assets: tuple[AssetDefinition, ...]
+    inventory_text: str
 
 
 class _Omitted:
@@ -271,14 +282,12 @@ class TemplateService:
         return target.resolve(strict=False)
 
     @staticmethod
-    def instantiate(
-        template_root: Path | str,
-        project_root: Path | str,
-        name: str,
-    ) -> ProjectStore:
+    def load(template_root: Path | str) -> TemplateDefinition:
+        """Read and fully validate a portable template without creating a project."""
+
         source = Path(template_root).expanduser().resolve(strict=False)
         if not source.is_dir():
-            raise IntegrityError(f"template root {source} is not a directory")
+            raise IntegrityError(f"template root {source} does not exist or is not a directory")
         try:
             entries = sorted(entry.name for entry in source.iterdir())
         except OSError as exc:
@@ -304,13 +313,25 @@ class TemplateService:
         if not isinstance(manifest_raw, dict):
             raise IntegrityError("template.json must contain a JSON object")
         try:
-            TemplateManifest.from_dict(manifest_raw)
+            manifest = TemplateManifest.from_dict(manifest_raw)
         except IntegrityError:
             raise
         except (ValidationFailed, TypeError, ValueError, KeyError) as exc:
             raise IntegrityError(f"invalid template manifest: {exc}") from exc
 
         config = _load_template_project_config(project_path)
+        portable_config = config.to_dict()
+        for field_name in (
+            "reference_count_policy",
+            "validation_capabilities",
+            "export_adapters",
+        ):
+            raw_mapping = portable_config[field_name]
+            if _sanitize_mapping(raw_mapping) != raw_mapping:
+                raise ValidationFailed(
+                    f"template {field_name} must contain only portable values; "
+                    "secrets and absolute external paths are not permitted"
+                )
         try:
             raw_inventory = inventory_path.read_bytes()
             inventory_text = raw_inventory.decode("utf-8")
@@ -322,13 +343,27 @@ class TemplateService:
         if result.diagnostics:
             first = result.diagnostics[0]
             raise IntegrityError(
-                f"template inventory is invalid: {first.code}: {first.message}"
+                f"template inventory is invalid at line {first.line}: "
+                f"[{first.code}] {first.message}"
             )
-        canonical_inventory = write_inventory(result.assets)
+        return TemplateDefinition(
+            manifest=manifest,
+            config=config,
+            assets=result.assets,
+            inventory_text=write_inventory(result.assets),
+        )
+
+    @staticmethod
+    def instantiate(
+        template_root: Path | str,
+        project_root: Path | str,
+        name: str,
+    ) -> ProjectStore:
+        definition = TemplateService.load(template_root)
+        config = definition.config
 
         # Validate the new name before touching the destination directory.
         ProjectConfig(project_uuid=TEMPLATE_PROJECT_UUID, name=name)
-
         destination = Path(project_root).expanduser()
         existed_before = destination.exists()
         store = ProjectStore.create(destination, name)
@@ -345,7 +380,7 @@ class TemplateService:
                 export_adapters=config.export_adapters,
             )
             store.save_config(new_config)
-            atomic_write_text(store.paths.inventory, canonical_inventory)
+            atomic_write_text(store.paths.inventory, definition.inventory_text)
             return store
         except BaseException:
             store.close()

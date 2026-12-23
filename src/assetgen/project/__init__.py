@@ -11,13 +11,18 @@ from assetgen.project.events import (
     EventRecoveryReport,
     QuarantinedEvent,
 )
+from assetgen.project.factory import create_project_from_inventory_text
 from assetgen.project.inventory import InventoryService
 from assetgen.project.lock import ProjectLock
 from assetgen.project.paths import ProjectPaths
 from assetgen.project.secrets import CredentialService
 from assetgen.project.settings import AppSettings
 from assetgen.project.store import ProjectStore
-from assetgen.project.templates import TemplateManifest, TemplateService
+from assetgen.project.templates import (
+    TemplateDefinition,
+    TemplateManifest,
+    TemplateService,
+)
 from assetgen.project.working import WorkingRepository
 
 __all__ = [
@@ -30,11 +35,13 @@ __all__ = [
     "ProjectPaths",
     "ProjectStore",
     "QuarantinedEvent",
+    "TemplateDefinition",
     "TemplateManifest",
     "TemplateService",
     "WorkingRepository",
     "atomic_write_bytes",
     "atomic_write_text",
+    "create_project_from_inventory_text",
     "safe_join",
     "sha256_file",
 ]

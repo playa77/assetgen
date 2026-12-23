@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
@@ -12,7 +13,7 @@ from assetgen.domain.errors import ConflictError, IntegrityError, ValidationFail
 from assetgen.domain.models import Alpha, AssetDefinition, GroupDefinition, ImageFormat, OutputSpec
 from assetgen.domain.project import AssetApproval, AssetState, AssetStatus, Event, SetState
 from assetgen.formats.inventory import parse_inventory, write_inventory
-from assetgen.project import ProjectStore
+from assetgen.project import ProjectStore, TemplateDefinition
 from assetgen.project.templates import TemplateService
 
 
@@ -179,6 +180,90 @@ def parse_json(text: str):
     import json
 
     return json.loads(text)
+
+
+def test_load_returns_validated_template_definition_without_creating_a_project(tmp_path: Path):
+    source = build_source(tmp_path / "Source.assetgen")
+    source_inventory = source.paths.inventory.read_text(encoding="utf-8")
+    template_root = tmp_path / "Portable.assetgen-template"
+    TemplateService.save_template(source.root, template_root)
+    source.close()
+
+    loaded = TemplateService.load(template_root)
+
+    assert isinstance(loaded, TemplateDefinition)
+    assert loaded.manifest.name == "Source Project"
+    assert loaded.config.name == "Source Project"
+    assert loaded.config.project_uuid == "00000000-0000-0000-0000-000000000000"
+    assert [asset.id for asset in loaded.assets] == ["REF-PC", "CH-NI"]
+    assert loaded.inventory_text == source_inventory
+    assert not (tmp_path / "Created.assetgen").exists()
+
+
+def test_load_rejects_unknown_project_config_fields(tmp_path: Path):
+    source = build_source(tmp_path / "Source.assetgen")
+    template_root = tmp_path / "Portable.assetgen-template"
+    TemplateService.save_template(source.root, template_root)
+    source.close()
+    project_path = template_root / "project.json"
+    project = parse_json(project_path.read_text(encoding="utf-8"))
+    project["unexpected"] = True
+    project_path.write_text(json.dumps(project) + "\n", encoding="utf-8")
+
+    with pytest.raises((IntegrityError, ValidationFailed), match="unknown fields"):
+        TemplateService.load(template_root)
+
+
+def test_load_rejects_duplicate_group_ids(tmp_path: Path):
+    source = build_source(tmp_path / "Source.assetgen")
+    template_root = tmp_path / "Portable.assetgen-template"
+    TemplateService.save_template(source.root, template_root)
+    source.close()
+    project_path = template_root / "project.json"
+    project = parse_json(project_path.read_text(encoding="utf-8"))
+    project["groups"].append(dict(project["groups"][0]))
+    project_path.write_text(json.dumps(project) + "\n", encoding="utf-8")
+
+    with pytest.raises((IntegrityError, ValidationFailed), match="duplicate group ID"):
+        TemplateService.load(template_root)
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"api_key": "provider-credential-sample-42"},
+        {"repository_root": "/home/daniel/private/exitwound"},
+    ],
+)
+def test_load_rejects_non_portable_policy_values_before_instantiation(
+    tmp_path: Path, policy: dict[str, str]
+):
+    source = build_source(tmp_path / "Source.assetgen")
+    template_root = tmp_path / "Portable.assetgen-template"
+    TemplateService.save_template(source.root, template_root)
+    source.close()
+    project_path = template_root / "project.json"
+    project = parse_json(project_path.read_text(encoding="utf-8"))
+    project["reference_count_policy"] = policy
+    project_path.write_text(json.dumps(project) + "\n", encoding="utf-8")
+    destination = tmp_path / "Created.assetgen"
+
+    with pytest.raises(ValidationFailed, match="portable"):
+        TemplateService.load(template_root)
+    with pytest.raises(ValidationFailed, match="portable"):
+        TemplateService.instantiate(template_root, destination, "Created")
+    assert not destination.exists()
+
+
+def test_load_rejects_unexpected_template_files(tmp_path: Path):
+    source = build_source(tmp_path / "Source.assetgen")
+    template_root = tmp_path / "Portable.assetgen-template"
+    TemplateService.save_template(source.root, template_root)
+    source.close()
+    (template_root / "attempt.json").write_text("{}\n", encoding="utf-8")
+
+    with pytest.raises(IntegrityError, match="unexpected attempt.json"):
+        TemplateService.load(template_root)
 
 
 def test_save_template_refuses_nonempty_target_without_touching_it(tmp_path: Path):
