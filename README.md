@@ -5,6 +5,37 @@ generating, reviewing, and exporting game art assets. Project metadata is UTF-8
 plain text only (`inventory.txt`, JSON, JSON Lines, and prompt text); there is
 no database, server, account system, or realtime collaboration.
 
+## Get AssetGen
+
+- **Linux x86_64:** download the single standalone executable from the
+  [latest GitHub Release](https://github.com/playa77/assetgen/releases/latest);
+  no Python installation is required.
+- **Python 3.11+ on any supported desktop platform:** install an isolated
+  command with [pipx](https://pipx.pypa.io/) directly from GitHub:
+
+```bash
+pipx install "git+https://github.com/playa77/assetgen.git"
+assetgen --help
+```
+
+- **Authors and delivering agents:** read the
+  [public data-format specification](docs/project-format.md) and copy or adapt
+  the validated [`examples/minimal.assetgen-template/`](examples/minimal.assetgen-template/)
+  handoff. It defines standalone `inventory.txt`, the preferred three-file
+  portable template, exact JSON keys, compatibility behavior, and a delivery
+  checklist.
+
+From a source checkout, the complete authoring workflow is:
+
+```bash
+assetgen validate examples/minimal.assetgen-template
+assetgen create examples/minimal.assetgen-template /tmp/Example.assetgen
+assetgen gui
+```
+
+Validation and project creation are headless and make no network, keyring, or
+paid-provider calls.
+
 ## Requirements and installation
 
 - Python **3.11 or newer** (the project is developed and verified with Python 3.14).
@@ -24,21 +55,26 @@ console script is installed in the virtual environment, and
 
 ## Format authoring
 
-Canonical project metadata and the complete inventory grammar are specified in
-[`docs/project-format.md`](docs/project-format.md). The canonical inventory is
-plain UTF-8 text (`inventory.txt`) with a fixed field order and deterministic
-output. Prompts may be authored as labelled fenced blocks without escaping long
-text into JSON.
+The public authoring and interchange contract is specified in
+[`docs/project-format.md`](docs/project-format.md). Use standalone
+`inventory.txt` for the simplest handoff, or a `.assetgen-template` directory
+containing exactly `template.json`, `project.json`, and `inventory.txt` when
+portable groups and policies must travel with the assets. The specification
+includes exact field grammars, complete examples, compatibility notes, and a
+producer checklist; native project state remains application-managed.
+
+The canonical inventory is plain UTF-8 text with deterministic output. Prompts
+and acceptance criteria use labelled fenced blocks without escaping long text
+into JSON. Unknown ordinary fields are errors (`X-` extension fields are
+preserved), references must name existing assets without cycles, destinations
+must be safe relative POSIX paths matching the chosen format, and complete
+projects require group IDs to exist in `project.json`.
 
 The desktop Inventory workspace includes a structured editor, a raw-text editor
 with line-level diagnostics and highlights, dependency and group views, revision
 history, and templates. An LLM can produce the canonical Markdown-like form;
 paste it into the raw editor to preview parsed assets and correct every
 validation error before saving. Invalid raw text is never written to a project.
-Unknown ordinary fields are errors (`X-` extension fields are preserved),
-references must name existing assets without cycles, destinations must be safe
-relative POSIX paths matching the chosen format, and group IDs must exist in
-`project.json`.
 
 ## Desktop usage
 
@@ -121,8 +157,13 @@ config directory.
 ## Command-line interface
 
 ```bash
-# Validate an inventory file or project directory. Exit 0 valid, 1 diagnostics, 2 I/O/read error.
+# Validate inventory, a complete template, or a project directory.
+# Exit 0 valid, 1 inventory diagnostics, 2 read/package/metadata error.
 assetgen validate PATH
+
+# Create a fresh native project from inventory or a portable template.
+# The destination must be new or empty; no production state is synthesized.
+assetgen create SOURCE DESTINATION [--name NAME]
 
 # Launch the desktop shell (also the default with no subcommand).
 assetgen gui

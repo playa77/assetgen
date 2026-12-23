@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sysconfig
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -62,7 +63,7 @@ letters, digits, `.`, `_`, and `-`.
 
 Required fields: `Title`, `Kind`, `Order`, `Generate`, `Size`, `Aspect`,
 `Alpha`, `Format`, `Destination`, and `Prompt`. Optional fields: `Groups`,
-`References`, `Size`/`Source size` (optional preferred source), `Mood`, and
+`References`, `Source size` (preferred generation source), `Mood`, and
 `Acceptance`. Unknown fields are errors unless their names begin `X-` (single
 line extension values preserved with the asset).
 
@@ -86,6 +87,20 @@ The canonical writer emits UTF-8 with LF endings, stable field order, a fence
 longer than any backtick run in the content, sorted `X-` fields, and a final
 newline. Parsing accepts CRLF and normalizes it on the first canonical save.
 
+## Portable handoff and headless creation
+
+For a complete file handoff, use a `.assetgen-template` directory containing
+exactly `template.json`, `project.json`, and `inventory.txt`. Do not synthesize
+native sets, attempts, approvals, history, or credentials. Validate and create
+without opening the desktop:
+
+assetgen validate PATH
+assetgen create SOURCE DESTINATION [--name NAME]
+
+`SOURCE` is a template directory or inventory file. The destination must be new
+or empty. Creation assigns a fresh UUID and an empty `original` set; standalone
+inventory derives groups from asset membership in first-use order.
+
 ## Validation diagnostics
 
 `parse_inventory(text, groups=...)` returns assets and line-level diagnostics
@@ -99,6 +114,16 @@ def _repo_docs_path() -> Path:
     return Path(__file__).resolve().parents[4] / "docs" / "project-format.md"
 
 
+def _installed_docs_path() -> Path:
+    return (
+        Path(sysconfig.get_path("data"))
+        / "share"
+        / "doc"
+        / "assetgen"
+        / "project-format.md"
+    )
+
+
 def load_format_help_text(path: Path | str | None = None) -> str:
     """Load the format help from ``path`` or bundled docs, with a fallback."""
 
@@ -106,7 +131,7 @@ def load_format_help_text(path: Path | str | None = None) -> str:
     if path is not None:
         candidates.append(Path(path).expanduser())
     else:
-        candidates.append(_repo_docs_path())
+        candidates.extend((_repo_docs_path(), _installed_docs_path()))
     for candidate in candidates:
         try:
             if candidate.is_file():
@@ -556,8 +581,10 @@ class RawInventoryEditor(QWidget):
             if candidate.is_file():
                 return candidate
             return None
-        candidate = _repo_docs_path()
-        return candidate if candidate.is_file() else None
+        for candidate in (_repo_docs_path(), _installed_docs_path()):
+            if candidate.is_file():
+                return candidate
+        return None
 
     def copy_format_help(self) -> bool:
         clipboard = QGuiApplication.clipboard()

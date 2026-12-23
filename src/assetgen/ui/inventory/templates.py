@@ -23,15 +23,11 @@ from PySide6.QtWidgets import (
 )
 
 from assetgen.domain.errors import AssetGenError, IntegrityError
-from assetgen.domain.project import ProjectConfig
-from assetgen.formats.inventory import parse_inventory
-from assetgen.formats.jsonio import dumps_json, read_json
+from assetgen.formats.jsonio import dumps_json
 from assetgen.project.atomic import atomic_write_text
 from assetgen.project.settings import AppSettings
 from assetgen.project.store import ProjectStore
 from assetgen.project.templates import (
-    TEMPLATE_FILES,
-    TEMPLATE_INVENTORY_FILENAME,
     TEMPLATE_MANIFEST_FILENAME,
     TEMPLATE_PROJECT_FILENAME,
     TemplateManifest,
@@ -382,37 +378,8 @@ class TemplatePicker(QWidget):
                 error="template.json is missing",
             )
         try:
-            child_entries = sorted(path.name for path in child.iterdir())
-            if set(child_entries) != set(TEMPLATE_FILES):
-                missing = sorted(set(TEMPLATE_FILES) - set(child_entries))
-                extra = sorted(set(child_entries) - set(TEMPLATE_FILES))
-                details: list[str] = []
-                if missing:
-                    details.append("missing " + ", ".join(missing))
-                if extra:
-                    details.append("unexpected " + ", ".join(extra))
-                raise ValueError(
-                    "template directory must contain only template.json, "
-                    "project.json, and inventory.txt: " + "; ".join(details)
-                )
-            raw = read_json(manifest_path)
-            if not isinstance(raw, dict):
-                raise ValueError("template.json must contain a JSON object")
-            manifest = TemplateManifest.from_dict(raw)
-            project_raw = read_json(child / TEMPLATE_PROJECT_FILENAME)
-            if not isinstance(project_raw, dict):
-                raise ValueError("template project.json must contain a JSON object")
-            project_config = ProjectConfig.from_dict(project_raw)
-            inventory_text = (child / TEMPLATE_INVENTORY_FILENAME).read_text(
-                encoding="utf-8"
-            )
-            result = parse_inventory(inventory_text, groups=project_config.groups)
-            if result.diagnostics:
-                first = result.diagnostics[0]
-                raise ValueError(
-                    f"template inventory is invalid at line {first.line}: "
-                    f"[{first.code}] {first.message}"
-                )
+            definition = self._service.load(child)
+            manifest = definition.manifest
         except Exception as exc:
             return TemplateEntry(
                 path=child,

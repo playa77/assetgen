@@ -8,9 +8,11 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from assetgen.domain.errors import ValidationFailed
+from assetgen.domain.errors import AssetGenError, ValidationFailed
 from assetgen.domain.models import Diagnostic, GroupDefinition
 from assetgen.formats.inventory import parse_inventory
+from assetgen.project.factory import create_project_from_inventory_text
+from assetgen.project.templates import TemplateService
 
 
 def _load_groups(project_path: Path) -> tuple[GroupDefinition, ...]:
@@ -77,7 +79,34 @@ def _format_diagnostic(diagnostic: Diagnostic) -> str:
     return f"{' '.join(details)}: [{diagnostic.code}] {diagnostic.message}"
 
 
+def _print_inventory_diagnostics(diagnostics: Sequence[Diagnostic]) -> None:
+    for diagnostic in diagnostics:
+        print(_format_diagnostic(diagnostic))
+    count = len(diagnostics)
+    print(f"{count} diagnostic{'s' if count != 1 else ''} found.")
+
+
+def _count_label(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _validate_template_command(path: Path) -> int:
+    try:
+        definition = TemplateService.load(path)
+    except (AssetGenError, OSError, UnicodeError, ValueError) as exc:
+        print(f"error: cannot validate template {path}: {exc}", file=sys.stderr)
+        return 2
+    print(
+        f"Valid template {definition.manifest.name!r}: "
+        f"{_count_label(len(definition.assets), 'asset')}, "
+        f"{_count_label(len(definition.config.groups), 'group')}"
+    )
+    return 0
+
+
 def _validate_command(path: Path) -> int:
+    if path.is_dir() and (path / "template.json").exists():
+        return _validate_template_command(path)
     if path.is_dir():
         inventory_path = path / "inventory.txt"
         project_path = path / "project.json"
@@ -106,16 +135,63 @@ def _validate_command(path: Path) -> int:
 
     result = parse_inventory(text, groups=groups)
     if result.diagnostics:
-        for diagnostic in result.diagnostics:
-            print(_format_diagnostic(diagnostic))
-        count = len(result.diagnostics)
-        print(f"{count} diagnostic{'s' if count != 1 else ''} found.")
+        _print_inventory_diagnostics(result.diagnostics)
         return 1
 
     count = len(result.assets)
     print(f"Valid: {count} asset{'s' if count != 1 else ''}")
     if deferred:
         print("Group-existence validation deferred: no project.json found.")
+    return 0
+
+
+def _create_command(source: Path, destination: Path, name: str | None) -> int:
+    source = source.expanduser()
+    destination = destination.expanduser()
+    if source.is_dir():
+        try:
+            definition = TemplateService.load(source)
+            project_name = name if name is not None else definition.manifest.name
+            store = TemplateService.instantiate(source, destination, project_name)
+        except (AssetGenError, OSError, UnicodeError, ValueError) as exc:
+            print(f"error: cannot create project from {source}: {exc}", file=sys.stderr)
+            return 2
+        asset_count = len(definition.assets)
+    elif source.is_file():
+        try:
+            text = source.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            print(f"error: cannot read inventory {source}: {exc}", file=sys.stderr)
+            return 2
+        result = parse_inventory(text)
+        if result.diagnostics:
+            _print_inventory_diagnostics(result.diagnostics)
+            return 1
+        project_name = name if name is not None else destination.stem
+        try:
+            store = create_project_from_inventory_text(
+                destination,
+                project_name,
+                text,
+            )
+        except (AssetGenError, OSError, UnicodeError, ValueError) as exc:
+            print(f"error: cannot create project from {source}: {exc}", file=sys.stderr)
+            return 2
+        asset_count = len(result.assets)
+    else:
+        print(
+            f"error: source {source} is not an inventory file or template directory",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        print(
+            f"Created project {project_name!r} at {store.root}: "
+            f"{_count_label(asset_count, 'asset')}"
+        )
+    finally:
+        store.close()
     return 0
 
 
@@ -144,13 +220,36 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command")
     validate_parser = subparsers.add_parser(
         "validate",
-        help="Validate an inventory file or project directory.",
+        help="Validate an inventory file, template, or project directory.",
     )
     validate_parser.add_argument(
         "path",
         type=Path,
         metavar="PATH",
-        help="Project directory or inventory file to validate.",
+        help="Template/project directory or inventory file to validate.",
+    )
+    create_parser = subparsers.add_parser(
+        "create",
+        help="Create a fresh project from a template directory or inventory file.",
+    )
+    create_parser.add_argument(
+        "source",
+        type=Path,
+        metavar="SOURCE",
+        help="Portable .assetgen-template directory or authored inventory file.",
+    )
+    create_parser.add_argument(
+        "destination",
+        type=Path,
+        metavar="DESTINATION",
+        help="New or empty destination directory, conventionally ending .assetgen.",
+    )
+    create_parser.add_argument(
+        "--name",
+        help=(
+            "Project display name; defaults to the template name or the "
+            "destination folder stem."
+        ),
     )
     subparsers.add_parser(
         "gui",
@@ -164,6 +263,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "validate":
         return _validate_command(args.path)
+    if args.command == "create":
+        return _create_command(args.source, args.destination, args.name)
     if argv is None:
         display_argv = list(sys.argv)
     else:

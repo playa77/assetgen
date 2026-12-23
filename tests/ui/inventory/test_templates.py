@@ -274,6 +274,28 @@ def test_template_instantiate_creates_new_uuid_and_empty_set_without_production_
         picker.last_instantiated_store = None
 
 
+def test_template_picker_marks_nonportable_policy_invalid(
+    qapp, make_store, asset_factory, tmp_path
+):
+    store = make_store((asset_factory("A", order=10),))
+    templates_dir = tmp_path / "templates"
+    picker, template_root = _prepare_template(store, templates_dir, "Portable")
+    assert template_root is not None
+    project_path = template_root / "project.json"
+    project = json.loads(project_path.read_text(encoding="utf-8"))
+    project["reference_count_policy"] = {"api_key": "must-not-travel"}
+    project_path.write_text(json.dumps(project) + "\n", encoding="utf-8")
+
+    entries = picker.refresh()
+    entry = entries[0]
+
+    assert entry.valid is False
+    assert "portable" in (entry.error or "")
+    destination = tmp_path / "Rejected.assetgen"
+    assert picker.instantiate_template(template_root, destination, "Rejected") is None
+    assert not destination.exists()
+
+
 def test_template_defaults_settings_path_and_read_only_gating(
     qapp, make_store, asset_factory, tmp_path
 ):
